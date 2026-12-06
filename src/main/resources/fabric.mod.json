@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "voxelflow",
+  "version": "${version}",
+  "name": "VoxelFlow",
+  "description": "C11 DOD + OpenGL 4.6 AZDO engine overhaul for Minecraft 26.3",
+  "authors": ["Ichimoku"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.voxelflow.fabric.VoxelFlowMod"
+    ]
+  },
+  "mixins": [
+    "voxelflow.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

@@ -1,40 +1,31 @@
-### Gradle ###
-.gradle
+# Mojang / third-party binaries (never commit)
+pantry/
+*.jar
+
+# Gradle & Java build artifacts
+.gradle/
 build/
-!gradle/wrapper/gradle-wrapper.jar
-!**/src/**/build/
-
-### IntelliJ IDEA ###
-.idea/
-*.iws
-*.iml
-*.ipr
-out/
-!**/src/**/out/
-
-.run/
-
-### Eclipse ###
-.apt_generated
-.classpath
-.eclipse/
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-bin/
-!**/src/**/bin/
-
-### VS Code ###
-.vscode/
-
-### Mac OS ###
-.DS_Store
-
-### Minecraft Modding ###
 run/
-!**/src/**/run/
-**/src/generated/**/.cache/
-repo/
-!**/src/**/repo/
+out/
+*.class
+
+# C11 / CMake build artifacts & generated headers
+engine_src/build/
+**/build/
+*.so
+*.o
+*.a
+*.spv
+**/vf_vk_spv.h
+**/vf_pantry_cubes.h
+
+# Runtime saves & local configs
+voxelflow_stone_world.bin
+voxelflow_ui.cfg
+*.log
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store

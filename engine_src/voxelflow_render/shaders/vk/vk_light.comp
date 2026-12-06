@@ -1,0 +1,204 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct GpuLight {
+    vec3 pos;
+    float radius;
+    vec3 color;
+    uint type;
+    vec3 dir;
+    float cos_outer;
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer OccGrid  { uint g_occ[]; };
+layout(std430, set = 0, binding = 4) readonly buffer MacroOcc { uint g_macro[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Lights   { GpuLight g_lights[]; };
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(set = 1, binding = 0) uniform sampler2D u_GAlbedo;
+layout(set = 1, binding = 1) uniform sampler2D u_GNormal;
+layout(set = 1, binding = 2) uniform sampler2D u_GRelPos;
+layout(set = 1, binding = 3, rgba16f) writeonly uniform image2D u_LightOut;
+
+const float PI = 3.14159265359;
+
+bool occ_macro_solid(ivec3 sec) {
+    if (any(lessThan(sec, ivec3(0))) || any(greaterThanEqual(sec, ivec3(16, 8, 16)))) return false;
+    uint bit_idx = uint((sec.y * 16 + sec.z) * 16 + sec.x);
+    return ((g_macro[bit_idx >> 5u] >> (bit_idx & 31u)) & 1u) != 0u;
+}
+
+bool occ_voxel_solid(ivec3 p) {
+    if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(256, 128, 256)))) return false;
+    uint bit_idx = uint((p.y * 256 + p.z) * 256 + p.x);
+    return ((g_occ[bit_idx >> 5u] >> (bit_idx & 31u)) & 1u) != 0u;
+}
+
+float trace_voxel_shadow(vec3 ro, vec3 rd, float max_dist) {
+    vec3 pos = ro - vec3(u_OccOriginCount.xyz);
+    vec3 safe_rd = mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 t_delta = abs(1.0 / safe_rd);
+    ivec3 step_dir = ivec3(greaterThanEqual(safe_rd, vec3(0.0))) * 2 - 1;
+    ivec3 ip = ivec3(floor(pos));
+    vec3 t_max = (vec3(ip) + vec3(greaterThanEqual(safe_rd, vec3(0.0))) - pos) / safe_rd;
+    float t_cur = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        if (any(lessThan(ip, ivec3(0))) || any(greaterThanEqual(ip, ivec3(256, 128, 256)))) return 1.0;
+        ivec3 sec = ip >> 4;
+        if (!occ_macro_solid(sec)) {
+            vec3 cur = pos + safe_rd * t_cur;
+            vec3 mb_min = vec3(sec << 4);
+            vec3 mb_tb = mix(mb_min, mb_min + vec3(16.0), greaterThanEqual(safe_rd, vec3(0.0)));
+            vec3 mb_dt = (mb_tb - cur) / safe_rd;
+            t_cur += max(min(mb_dt.x, min(mb_dt.y, mb_dt.z)), 0.0) + 1e-3;
+            if (t_cur >= max_dist) return 1.0;
+            ip = ivec3(floor(pos + safe_rd * t_cur));
+            t_max = (vec3(ip) + vec3(greaterThanEqual(safe_rd, vec3(0.0))) - pos) / safe_rd;
+        } else {
+            if (occ_voxel_solid(ip)) return 0.0;
+            if (t_max.x < t_max.y) {
+                if (t_max.x < t_max.z) { t_cur = t_max.x; t_max.x += t_delta.x; ip.x += step_dir.x; }
+                else                   { t_cur = t_max.z; t_max.z += t_delta.z; ip.z += step_dir.z; }
+            } else {
+                if (t_max.y < t_max.z) { t_cur = t_max.y; t_max.y += t_delta.y; ip.y += step_dir.y; }
+                else                   { t_cur = t_max.z; t_max.z += t_delta.z; ip.z += step_dir.z; }
+            }
+            if (t_cur >= max_dist) return 1.0;
+        }
+    }
+    return 1.0;
+}
+
+/* Cook-Torrance GGX PBR BRDF (energy-conserving diffuse + specular) */
+vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, float metallic, vec3 radiance) {
+    float ndotl = max(dot(N, L), 0.0);
+    if (ndotl <= 0.0) return vec3(0.0);
+
+    float ndotv = max(dot(N, V), 0.001);
+    vec3 H = normalize(V + L);
+    float ndoth = max(dot(N, H), 0.0);
+    float vdoth = max(dot(V, H), 0.0);
+
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F  = F0 + (1.0 - F0) * pow(clamp(1.0 - vdoth, 0.0, 1.0), 5.0);
+
+    float a  = roughness * roughness;
+    float a2 = a * a;
+    float d_den = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    float D = a2 / max(PI * d_den * d_den, 1e-5);
+
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    float gv = ndotv / (ndotv * (1.0 - k) + k);
+    float gl = ndotl / (ndotl * (1.0 - k) + k);
+    float G = gv * gl;
+
+    vec3 spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.001);
+    /* Clamp extreme firefly spikes on grazing angles */
+    spec = min(spec, vec3(12.0));
+
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 diff = kD * albedo;
+    return (diff + spec) * radiance * ndotl;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(u_LightOut);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+
+    vec4 gnorm = texelFetch(u_GNormal, px, 0);
+    if (gnorm.w < 0.5) {
+        imageStore(u_LightOut, px, vec4(0.0));
+        return;
+    }
+
+    vec4 grel = texelFetch(u_GRelPos, px, 0);
+    float dist = length(grel.xyz);
+    uint frame_idx = floatBitsToUint(u_AmbientFrame.w);
+
+    /* Software VRS + Checkerboard:
+     * Near (< 24m): 2x1 Checkerboard (50% pixels per frame)
+     * Mid/Far (>= 24m): 2x2 VRS (25% pixels per frame) */
+    bool active_px;
+    if (dist < 24.0) {
+        active_px = (((px.x + px.y + int(frame_idx)) & 1) == 0);
+    } else {
+        active_px = (((px.x & 1) == 0) && ((px.y & 1) == 0));
+    }
+
+    if (!active_px) {
+        imageStore(u_LightOut, px, vec4(0.0));
+        return;
+    }
+
+    vec3 N = normalize(gnorm.xyz * 2.0 - 1.0);
+    vec3 V = normalize(-grel.xyz);
+    vec3 world_pos = grel.xyz + u_CamPos.xyz;
+
+    vec4 galb = texelFetch(u_GAlbedo, px, 0);
+    vec3 albedo = pow(max(galb.rgb, vec3(0.0)), vec3(2.2));
+    float ao = galb.a;
+
+    float mat_code  = grel.w;
+    float metallic  = (mat_code >= 1.5) ? 1.0 : 0.0;
+    float roughness = clamp(mat_code - metallic * 2.0, 0.08, 0.98);
+
+    uint light_cnt = uint(u_OccOriginCount.w);
+    vec3 sky_amb = u_AmbientFrame.xyz;
+    vec3 gnd_amb = sky_amb * vec3(0.45, 0.42, 0.38);
+    vec3 hemi_amb = mix(gnd_amb, sky_amb, N.y * 0.5 + 0.5);
+
+    /* Ambient diffuse + subtle sky/ground IBL specular reflection for metals & glossy surfaces */
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float fresnel_env = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 5.0);
+    vec3 env_spec = mix(F0, vec3(1.0), fresnel_env * (1.0 - roughness)) * (1.0 - roughness) * hemi_amb * 0.85;
+    vec3 total_hdr = (albedo * (1.0 - metallic) * hemi_amb + env_spec) * ao;
+
+    vec3 ro = world_pos + N * 0.04;
+    uint cnt = min(light_cnt, 4096u);
+    for (uint i = 0u; i < cnt; ++i) {
+        GpuLight L = g_lights[i];
+        if (L.type == 0u) {
+            vec3 ld = normalize(L.pos);
+            float ndotl = max(dot(N, ld), 0.0);
+            if (ndotl > 0.0) {
+                float vis = trace_voxel_shadow(ro, ld, 128.0);
+                if (vis > 0.0) {
+                    total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color) * vis;
+                }
+            }
+        } else {
+            vec3 to_l = L.pos - world_pos;
+            float d2 = dot(to_l, to_l);
+            if (d2 < L.radius * L.radius) {
+                float d = sqrt(d2);
+                vec3 ld = to_l / max(d, 1e-4);
+                float ndotl = max(dot(N, ld), 0.0);
+                if (ndotl > 0.0) {
+                    float att = clamp(1.0 - d / L.radius, 0.0, 1.0);
+                    att = att * att * sqrt(att);
+                    if (L.type == 2u) {
+                        float cone = dot(-ld, normalize(L.dir));
+                        att *= smoothstep(L.cos_outer, L.cos_outer + 0.08, cone);
+                    }
+                    if (att > 0.005) {
+                        float vis = trace_voxel_shadow(ro, ld, d - 0.1);
+                        if (vis > 0.0) {
+                            total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color * att) * vis;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    imageStore(u_LightOut, px, vec4(total_hdr, 1.0));
+}

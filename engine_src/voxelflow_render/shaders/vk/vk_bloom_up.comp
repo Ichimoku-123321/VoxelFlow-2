@@ -1,0 +1,35 @@
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_Src;
+layout(set = 0, binding = 1, rgba16f) uniform image2D u_Dst;
+
+layout(push_constant) uniform BloomUpPush {
+    vec4 u_Params; /* x=radius, y=weight, z=0, w=0 */
+};
+
+void main() {
+    ivec2 dst_px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dst_sz = imageSize(u_Dst);
+    if (dst_px.x >= dst_sz.x || dst_px.y >= dst_sz.y) return;
+
+    vec2 uv = (vec2(dst_px) + 0.5) / vec2(dst_sz);
+    vec2 d = (1.0 / vec2(textureSize(u_Src, 0))) * u_Params.x;
+
+    /* 9-tap tent filter */
+    vec3 s = vec3(0.0);
+    s += texture(u_Src, uv + vec2(-d.x, -d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2( 0.0, -d.y)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2( d.x, -d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2(-d.x,  0.0)).rgb * 2.0;
+    s += texture(u_Src, uv                    ).rgb * 4.0;
+    s += texture(u_Src, uv + vec2( d.x,  0.0)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2(-d.x,  d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2( 0.0,  d.y)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2( d.x,  d.y)).rgb * 1.0;
+    s *= (1.0 / 16.0);
+
+    vec3 cur = imageLoad(u_Dst, dst_px).rgb;
+    imageStore(u_Dst, dst_px, vec4(cur + s * u_Params.y, 1.0));
+}

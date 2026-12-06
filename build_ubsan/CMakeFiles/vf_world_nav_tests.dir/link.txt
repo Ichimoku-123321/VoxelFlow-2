@@ -1,0 +1,1 @@
+/usr/bin/cc -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -Wl,--dependency-file=CMakeFiles/vf_world_nav_tests.dir/link.d CMakeFiles/vf_world_nav_tests.dir/voxelflow_world_nav/tests/test_world_nav.c.o -o vf_world_nav_tests  -Wl,-rpath,/home/ichimoku/dev/voxelflow/build_ubsan libvoxelflow.so -lm -ldl

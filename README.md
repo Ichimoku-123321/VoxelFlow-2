@@ -1,25 +1,15 @@
+# VoxelFlow C11 DOD Core (Master Bundle)
 
-Installation information
-=======
+Монолитное C11-ядро (AoSoA, Multi-SIMD SSE4.2/AVX1/AVX2/AVX-512F, без ООП и без аллокаций в горячем пути):
 
-This template repository can be directly cloned to get you started with a new
-mod. Simply create a new repository cloned from this one, by following the
-instructions provided by [GitHub](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-repository-from-a-template).
+- `voxelflow_combat/` — боёвка v2 (8 каналов статусов, Timing Wheel, фазы атаки, пул снарядов, JSON-пресеты, глобальный логгер, DAG-детектор циклов, 20B неткод, JNI).
+- `voxelflow_world_nav/` — 512-байтные 1-битные секции мира, 3D DDA рейкаст, плоский 16×16 Spatial Hash, Flow Fields, A* и блуждание мобов.
+- `voxelflow_render/` — OpenGL 4.6 AZDO/DSA бэкенд, GLSL 460 шейдеры, побитовый мешер, BC1 8:1 компрессор, 8 КБ/секция RGB Flood-Fill свет и точные Mixin-заготовки под NeoForge 1.21.1.
+- `voxelflow_almighty/` — макро-слой «Всевышнего» (AoSoA<8> 64×64, «Прайм» 0–100%, динамическая реакция ИИ, океанские барьеры и молнии).
 
-Once you have your clone, simply open the repository in the IDE of your choice. The usual recommendation for an IDE is either IntelliJ IDEA or Eclipse.
-
-If at any point you are missing libraries in your IDE, or you've run into problems you can
-run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset everything 
-{this does not affect your code} and then start the process again.
-
-Mapping Names:
-============
-By default, the MDK is configured to use the official mapping names from Mojang for methods and fields 
-in the Minecraft codebase. These names are covered by a specific license. All modders should be aware of this
-license. For the latest license text, refer to the mapping file itself, or the reference copy here:
-https://github.com/NeoForged/NeoForm/blob/main/Mojang.md
-
-Additional Resources: 
-==========
-Community Documentation: https://docs.neoforged.net/  
-NeoForged Discord: https://discord.neoforged.net/
+## Быстрая сборка и прогон тестов (Arch Linux)
+```fish
+cmake -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+```

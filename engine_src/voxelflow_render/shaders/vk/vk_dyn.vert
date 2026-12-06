@@ -1,0 +1,78 @@
+#version 460
+
+struct DynInstance {
+    vec3 pos;
+    float deform;
+    vec3 size;
+    float rot_y;
+    vec2 bend;
+    uint tex_layer;
+    uint segs;
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer DynInstances {
+    DynInstance g_dyn[];
+};
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(location = 0) out vec2 v_UV;
+layout(location = 1) flat out uint v_TexLayer;
+layout(location = 2) out float v_AO;
+layout(location = 3) out vec3 v_WorldPos;
+layout(location = 4) out vec3 v_Normal;
+layout(location = 5) flat out vec2 v_Mat;
+
+const vec3 QUAD_OFFSETS[6][6] = vec3[6][6](
+    vec3[6](vec3(0,0,1), vec3(1,0,1), vec3(1,1,1), vec3(0,0,1), vec3(1,1,1), vec3(0,1,1)),
+    vec3[6](vec3(1,0,0), vec3(0,0,0), vec3(0,1,0), vec3(1,0,0), vec3(0,1,0), vec3(1,1,0)),
+    vec3[6](vec3(1,0,1), vec3(1,0,0), vec3(1,1,0), vec3(1,0,1), vec3(1,1,0), vec3(1,1,1)),
+    vec3[6](vec3(0,0,0), vec3(0,0,1), vec3(0,1,1), vec3(0,0,0), vec3(0,1,1), vec3(0,1,0)),
+    vec3[6](vec3(0,1,1), vec3(1,1,1), vec3(1,1,0), vec3(0,1,1), vec3(1,1,0), vec3(0,1,0)),
+    vec3[6](vec3(0,0,0), vec3(1,0,0), vec3(1,0,1), vec3(0,0,0), vec3(1,0,1), vec3(0,0,1))
+);
+const vec3 FACE_NORMALS[6] = vec3[6](
+    vec3(0,0,1), vec3(0,0,-1), vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0), vec3(0,-1,0)
+);
+const vec2 QUAD_UVS[6] = vec2[6](
+    vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
+);
+
+void main() {
+    DynInstance inst = g_dyn[gl_InstanceIndex];
+    uint segs = max(inst.segs, 1u);
+    uint seg  = uint(gl_VertexIndex) / 36u;
+    uint rem  = uint(gl_VertexIndex) % 36u;
+    uint nrm  = rem / 6u;
+    uint corner = rem % 6u;
+    if (seg >= segs) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    float t0 = float(seg) / float(segs);
+    float t1 = float(seg + 1u) / float(segs);
+    vec3 local = QUAD_OFFSETS[nrm][corner];
+    float t = mix(t0, t1, local.y);
+    float sy = clamp(1.0 + inst.deform, 0.5, 1.5);
+    float sxz = inversesqrt(sy);
+    vec3 p = vec3((local.x - 0.5) * inst.size.x * sxz, t * inst.size.y * sy, (local.z - 0.5) * inst.size.z * sxz);
+    float c = cos(inst.rot_y), s = sin(inst.rot_y);
+    vec3 rp = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+    rp.x += inst.bend.x * (t * t);
+    rp.z += inst.bend.y * (t * t);
+    vec3 world_pos = inst.pos + rp;
+    vec3 rn = FACE_NORMALS[nrm];
+    v_Normal = vec3(rn.x * c - rn.z * s, rn.y, rn.x * s + rn.z * c);
+    v_WorldPos = world_pos;
+    v_TexLayer = inst.tex_layer;
+    v_AO = 1.0;
+    v_Mat = vec2(0.75, 0.0);
+    vec2 uv = QUAD_UVS[corner];
+    if (nrm < 4u) uv.y = mix(1.0 - t0, 1.0 - t1, local.y);
+    v_UV = uv;
+    vec4 clip = u_ViewProj * vec4(world_pos - u_CamPos.xyz, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}

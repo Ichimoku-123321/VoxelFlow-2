@@ -1,0 +1,1 @@
+/usr/bin/cc -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -Wl,--dependency-file=CMakeFiles/vf_horde_10k.dir/link.d CMakeFiles/vf_horde_10k.dir/voxelflow_combat/tests/test_horde_10k.c.o -o vf_horde_10k  -Wl,-rpath,/home/ichimoku/dev/voxelflow/build_ubsan libvoxelflow.so -lm -ldl
