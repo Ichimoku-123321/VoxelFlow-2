@@ -29,3 +29,23 @@ voxelflow_ui.cfg
 *.iml
 .vscode/
 .DS_Store
+
+# Local stray folders / old root duplicates
+AIC8800-Linux-Driver/
+build_ubsan/
+/voxelflow_ai/
+/voxelflow_almighty/
+/voxelflow_combat/
+/voxelflow_render/
+/voxelflow_world_nav/
+/CMakeLists.txt
+
+# Local stray folders / old root duplicates
+AIC8800-Linux-Driver/
+build_ubsan/
+/voxelflow_ai/
+/voxelflow_almighty/
+/voxelflow_combat/
+/voxelflow_render/
+/voxelflow_world_nav/
+/CMakeLists.txt

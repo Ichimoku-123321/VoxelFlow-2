@@ -1,1 +1,0 @@
-/usr/bin/cc -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -Wl,--dependency-file=CMakeFiles/vf_almighty_tests.dir/link.d CMakeFiles/vf_almighty_tests.dir/voxelflow_almighty/tests/test_almighty.c.o -o vf_almighty_tests  -Wl,-rpath,/home/ichimoku/dev/voxelflow/build_ubsan libvoxelflow.so -lm -ldl

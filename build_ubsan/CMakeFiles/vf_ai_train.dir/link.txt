@@ -1,1 +1,0 @@
-/usr/bin/cc -g -fno-omit-frame-pointer -fsanitize=undefined -fno-sanitize-recover=all -Wl,--dependency-file=CMakeFiles/vf_ai_train.dir/link.d CMakeFiles/vf_ai_train.dir/voxelflow_ai/tests/test_ai_train.c.o -o vf_ai_train  -Wl,-rpath,/home/ichimoku/dev/voxelflow/build_ubsan libvoxelflow.so -lm -ldl
