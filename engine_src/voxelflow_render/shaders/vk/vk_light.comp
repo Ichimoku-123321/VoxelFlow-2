@@ -148,19 +148,30 @@ void main() {
     float ao = galb.a;
 
     float mat_code  = grel.w;
-    float metallic  = (mat_code >= 1.5) ? 1.0 : 0.0;
-    float roughness = clamp(mat_code - metallic * 2.0, 0.08, 0.98);
+    int   profile   = int(floor(mat_code * 0.5 + 0.02));
+    float metallic  = (profile == 1) ? 1.0 : 0.0;
+    float roughness = clamp(mat_code - float(profile) * 2.0, 0.08, 0.98);
+    bool  soft_wrap = (profile == 2);
 
     uint light_cnt = uint(u_OccOriginCount.w);
     vec3 sky_amb = u_AmbientFrame.xyz;
     vec3 gnd_amb = sky_amb * vec3(0.45, 0.42, 0.38);
     vec3 hemi_amb = mix(gnd_amb, sky_amb, N.y * 0.5 + 0.5);
+    if (soft_wrap) {
+        /* 6/20 LIGHT local block profile: gentle ambient lift prevents dark chests/foliage in shadow */
+        hemi_amb = hemi_amb * 1.32 + vec3(0.045, 0.042, 0.038);
+    }
 
     /* Ambient diffuse + subtle sky/ground IBL specular reflection for metals & glossy surfaces */
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     float fresnel_env = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 5.0);
     vec3 env_spec = mix(F0, vec3(1.0), fresnel_env * (1.0 - roughness)) * (1.0 - roughness) * hemi_amb * 0.85;
     vec3 total_hdr = (albedo * (1.0 - metallic) * hemi_amb + env_spec) * ao;
+    if (profile == 3) {
+        total_hdr += albedo * 1.90; /* Soft emissive: redstone torch, candles, firefly bush, lit furnace */
+    } else if (profile >= 4) {
+        total_hdr += albedo * 3.15; /* Bright emissive: torches, lanterns, campfires, glowstone, sea lantern, lava */
+    }
 
     vec3 ro = world_pos + N * 0.04;
     uint cnt = min(light_cnt, 4096u);
@@ -168,11 +179,13 @@ void main() {
         GpuLight L = g_lights[i];
         if (L.type == 0u) {
             vec3 ld = normalize(L.pos);
-            float ndotl = max(dot(N, ld), 0.0);
+            float raw_nl = dot(N, ld);
+            float ndotl = soft_wrap ? max((raw_nl + 0.35) / 1.35, 0.0) : max(raw_nl, 0.0);
             if (ndotl > 0.0) {
                 float vis = trace_voxel_shadow(ro, ld, 128.0);
                 if (vis > 0.0) {
-                    total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color) * vis;
+                    if (raw_nl > 0.0) total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color) * vis;
+                    else if (soft_wrap) total_hdr += albedo * L.color * (ndotl * 0.55 * vis);
                 }
             }
         } else {
@@ -181,7 +194,8 @@ void main() {
             if (d2 < L.radius * L.radius) {
                 float d = sqrt(d2);
                 vec3 ld = to_l / max(d, 1e-4);
-                float ndotl = max(dot(N, ld), 0.0);
+                float raw_nl = dot(N, ld);
+                float ndotl = soft_wrap ? max((raw_nl + 0.35) / 1.35, 0.0) : max(raw_nl, 0.0);
                 if (ndotl > 0.0) {
                     float att = clamp(1.0 - d / L.radius, 0.0, 1.0);
                     att = att * att * sqrt(att);
@@ -192,7 +206,8 @@ void main() {
                     if (att > 0.005) {
                         float vis = trace_voxel_shadow(ro, ld, d - 0.1);
                         if (vis > 0.0) {
-                            total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color * att) * vis;
+                            if (raw_nl > 0.0) total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color * att) * vis;
+                            else if (soft_wrap) total_hdr += albedo * (L.color * att) * (ndotl * 0.60 * vis);
                         }
                     }
                 }

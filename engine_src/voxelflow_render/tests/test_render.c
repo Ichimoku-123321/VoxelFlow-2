@@ -90,6 +90,7 @@ static void bench_bc1_and_mesher(void) {
     timespec_get(&t1, TIME_UTC);
     double ms_bc1 = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
     assert(total_out == 1024u * 512u); /* 4 MB RGBA8 -> 512 KB BC1 (8:1) */
+    (void)total_out;
 
     /* 2. Mesh 1000 checkerboard 16x16x16 sections */
     vf_section_input_t *sec = (vf_section_input_t *)aligned_alloc(64, (sizeof(*sec) + 63u) & ~63u); memset(sec, 0, sizeof(*sec));

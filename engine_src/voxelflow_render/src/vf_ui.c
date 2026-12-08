@@ -527,7 +527,7 @@ int vf_ui_init(void) {
 
 void vf_ui_upload_icon_tex(uint32_t layer, const uint8_t *rgba16) {
     if (vf_vk_is_active()) {
-        if (rgba16 && layer < 1024u) vf_vk_upload_ui_tex(layer, rgba16);
+        if (rgba16 && layer < 2048u) vf_vk_upload_ui_tex(layer, rgba16);
         return;
     }
     if (!g_ui.inited && vf_ui_init() != 0) return;

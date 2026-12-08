@@ -57,19 +57,24 @@ typedef struct vf_phys_tile8 {
     _Alignas(32) uint8_t  item_count[8];
 } vf_phys_tile8_t;
 
-typedef struct vf_phys_world {
-    vf_phys_tile8_t tiles[VF_PHYS_MAX_TILES];
-    uint32_t        body_count;
-    uint32_t        tick;
-} vf_phys_world_t;
-
 typedef int   (*vf_world_solid_fn)(int32_t wx, int32_t wy, int32_t wz);
+typedef int   (*vf_world_box_hits_fn)(float cx, float by, float cz, float hw, float h,
+                                      int32_t out_hit[3], float *out_top_y);
+
+typedef struct vf_phys_world {
+    vf_phys_tile8_t      tiles[VF_PHYS_MAX_TILES];
+    uint32_t             body_count;
+    uint32_t             tick;
+    vf_world_box_hits_fn box_hits;
+    float                player_step_delta;
+} vf_phys_world_t;
 typedef float (*vf_world_friction_fn)(int32_t wx, int32_t wy, int32_t wz);
 typedef void  (*vf_world_impact_fn)(int32_t wx, int32_t wy, int32_t wz, float kinetic_energy);
 typedef void  (*vf_body_bake_fn)(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
                                  float px, float py, float pz, float rot_y);
 
 void     vf_phys_init(vf_phys_world_t *pw);
+void     vf_phys_set_box_collider(vf_phys_world_t *pw, vf_world_box_hits_fn fn);
 uint32_t vf_phys_spawn(vf_phys_world_t *pw, uint8_t kind, uint16_t tex_layer,
                        float x, float y, float z, float vx, float vy, float vz,
                        float half_w, float half_h, float mass, float restitution,

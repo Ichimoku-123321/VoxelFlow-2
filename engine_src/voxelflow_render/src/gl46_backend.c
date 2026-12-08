@@ -1318,3 +1318,26 @@ void vf_gl_draw_block_outline(const vf_gl_state_t *gl, const float vp[16], const
     g_gl.UseProgram(0);
     g_gl.Disable(GL_BLEND);
 }
+
+void vf_gl_upload_footprints(const uint16_t *rgba16f_64x64) {
+    if (vf_vk_is_active()) {
+        vf_vk_upload_footprints(rgba16f_64x64);
+    }
+}
+
+void vf_gl_draw_flora(const vf_gl_state_t *gl,
+                      const void *flora_insts,
+                      uint32_t flora_count,
+                      const float wind_time[4],
+                      const float benders16[64],
+                      const float view_proj_4x4[16],
+                      const float cam_pos[3],
+                      const float fog_color[3],
+                      float fog_end)
+{
+    (void)gl;
+    if (vf_vk_is_active()) {
+        vf_vk_draw_flora(flora_insts, flora_count, wind_time, benders16,
+                         view_proj_4x4, cam_pos, fog_color, fog_end);
+    }
+}

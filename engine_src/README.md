@@ -1,15 +1,20 @@
-# VoxelFlow C11 DOD Core (Master Bundle)
+# VoxelFlow-2
 
-Монолитное C11-ядро (AoSoA, Multi-SIMD SSE4.2/AVX1/AVX2/AVX-512F, без ООП и без аллокаций в горячем пути):
+> **Status:** Deep, abyssal, never-ending development.  
+> **Estimated Release Date:** **infinity** *(or "When It's Done™", whichever comes first).*
 
-- `voxelflow_combat/` — боёвка v2 (8 каналов статусов, Timing Wheel, фазы атаки, пул снарядов, JSON-пресеты, глобальный логгер, DAG-детектор циклов, 20B неткод, JNI).
-- `voxelflow_world_nav/` — 512-байтные 1-битные секции мира, 3D DDA рейкаст, плоский 16×16 Spatial Hash, Flow Fields, A* и блуждание мобов.
-- `voxelflow_render/` — OpenGL 4.6 AZDO/DSA бэкенд, GLSL 460 шейдеры, побитовый мешер, BC1 8:1 компрессор, 8 КБ/секция RGB Flood-Fill свет и точные Mixin-заготовки под NeoForge 1.21.1.
-- `voxelflow_almighty/` — макро-слой «Всевышнего» (AoSoA<8> 64×64, «Прайм» 0–100%, динамическая реакция ИИ, океанские барьеры и молнии).
+A massively over-engineered voxel engine & total overhaul written in **C11**, bridged into **Minecraft 26.3 (Fabric)** via **Java 25 FFM API** and **SDL3**.
 
-## Быстрая сборка и прогон тестов (Arch Linux)
-```fish
-cmake -B build -G Ninja
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
+Think of it as a one-man crusade to replace Minecraft's guts with raw cache-aligned arrays, bitmasks, and Vulkan shaders — built and profiled on battle-hardened hardware (**Intel Xeon E3-1270 AVX1** + **NVIDIA GeForce GTX 1060 3GB** on Arch).
+
+*(I don't even see the finish line anymore.)*
+
+---
+
+## Support the Project
+
+Want to speed up the release date from **2042** to **2067**, buy me coffee, or fund a GPU with more than 3GB of VRAM?
+
+👉 **[Support VoxelFlow-2 on Patreon](https://www.youtube.com/watch?v=dQw4w9WgXcQ)**
+
+*(Every dollar counts toward questionable life choices and more bit-shifting.)*

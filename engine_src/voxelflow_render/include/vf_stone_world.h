@@ -50,7 +50,8 @@ enum {
     VF_TOOL_SHOVEL  = 1u << 2,
     VF_TOOL_HOE     = 1u << 3,
     VF_TOOL_SHEARS  = 1u << 4,
-    VF_TOOL_SWORD   = 1u << 5
+    VF_TOOL_SWORD   = 1u << 5,
+    VF_TOOL_BRUSH   = 1u << 5
 };
 
 enum {
@@ -88,7 +89,8 @@ enum {
     VF_CAT_FLORA    = 5u,
     VF_CAT_LIGHT    = 6u,
     VF_CAT_FLUID    = 7u,
-    VF_CAT_REDSTONE = 8u
+    VF_CAT_REDSTONE = 8u,
+    VF_CAT_TOOL     = 9u
 };
 
 typedef struct vf_block_def {
@@ -157,6 +159,27 @@ void vf_stone_inv_handle_input(int hovered_slot, int inside_panel,
 void vf_stone_scroll_slot(int delta);
 void vf_stone_cycle_slot_block(int delta);
 
+/* 4/20 CONTAINER UI & interaction bridge */
+typedef struct vf_open_cont_info {
+    int      active;
+    uint8_t  type;
+    uint8_t  slot_count;
+    uint16_t furn_burn;
+    uint16_t furn_burn_max;
+    uint16_t furn_cook;
+    uint16_t furn_cook_max;
+    uint16_t cut_outputs[8];
+    uint8_t  cut_count;
+    char     title[48];
+} vf_open_cont_info_t;
+
+int  vf_stone_has_open_container(void);
+void vf_stone_close_container(void);
+void vf_stone_get_open_cont_info(vf_open_cont_info_t *out_info, vf_inv_slot_t *out_slots, int max_slots);
+void vf_stone_cont_click(int cont_slot_idx, int right_click, int shift_down);
+void vf_stone_cont_cut_click(int variant_idx);
+void vf_stone_cont_fire_dispenser(void);
+
 int  vf_stone_get_selected(void);
 void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int render_dist_chunks);
 void vf_stone_get_pos(float out3[3]);
@@ -165,10 +188,32 @@ int  vf_stone_is_gl_ok(void);
 int  vf_stone_is_flying(void);
 void vf_stone_toggle_creative(void);
 int  vf_stone_is_creative(void);
+int   vf_stone_get_dyn_light_shift(void);
+void  vf_stone_set_dyn_light_shift(int shift);
 float vf_stone_get_mine_progress(void);
 void  vf_stone_drop_all_blocks_burst(void);
 int  vf_stone_get_body_count(void);
 float vf_stone_get_durability(void);
+
+/* 9/20 TOOL_HARVEST — Alloy Tools & 1-Byte Block Harvest Table */
+void     vf_stone_upload_tool_template(int tool_class, int mat_slot, const uint8_t *rgba16);
+uint8_t  vf_stone_forge_tool(int tool_class, const uint16_t ores[8]);
+int      vf_stone_forge_tool_to_inv(int tool_class, const uint16_t ores[8]);
+uint16_t vf_stone_get_tool_tex(uint16_t item_id, uint8_t flags);
+int      vf_stone_get_tool_dura(uint16_t item_id, uint8_t flags, uint32_t *out_cur, uint32_t *out_max);
+void     vf_stone_get_tool_label(uint16_t item_id, uint8_t flags, char *out_buf, int buf_sz);
+uint8_t  vf_stone_get_block_harvest(uint16_t blk_id);
+int      vf_stone_is_tool_item(uint16_t item_id);
+
+/* 8B/20 REDSTONE — Babbage Analytical Drum & Punch-Card UI Bridge */
+int   vf_stone_get_open_drum(void);
+void  vf_stone_close_drum(void);
+int   vf_stone_drum_get_state(int drum_idx, uint8_t *out_pc, uint8_t *out_wait, uint8_t *out_wfe,
+                              uint8_t *out_paused, uint8_t *out_card_id,
+                              uint8_t out_regs8[8], uint8_t out_in6[6], uint8_t out_out6[6]);
+int   vf_stone_drum_get_code(int drum_idx, uint16_t out_code64[64], char out_label[16]);
+void  vf_stone_drum_ui_action(int drum_idx, int action, int arg0, int arg1);
+int   vf_stone_get_look_rs_hud(char *out_buf, int cap);
 
 /* Real Sun (40m day / 20m night C^inf smooth) & Decoupled Moon controls */
 void  vf_stone_upload_sky_textures(const uint8_t *sun_rgba32, const uint8_t *moon_rgba32);

@@ -113,6 +113,10 @@ public final class VoxelFlowNative {
             FunctionDescriptor.ofVoid(C_INT, C_FLOAT));
     private static final MethodHandle MH_STONE_PLACE = downcall("vf_stone_place",
             FunctionDescriptor.ofVoid());
+    private static final MethodHandle MH_STONE_HAS_OPEN_CONTAINER = downcall("vf_stone_has_open_container",
+            FunctionDescriptor.of(C_INT));
+    private static final MethodHandle MH_STONE_CLOSE_CONTAINER = downcall("vf_stone_close_container",
+            FunctionDescriptor.ofVoid());
     private static final MethodHandle MH_STONE_PICK_BLOCK = downcall("vf_stone_pick_block",
             FunctionDescriptor.ofVoid());
     private static final MethodHandle MH_STONE_TOGGLE_CREATIVE = downcall("vf_stone_toggle_creative",
@@ -145,6 +149,8 @@ public final class VoxelFlowNative {
             FunctionDescriptor.of(C_INT));
     private static final MethodHandle MH_STONE_GET_SELECTED = downcall("vf_stone_get_selected",
             FunctionDescriptor.of(C_INT));
+    private static final MethodHandle MH_STONE_UPLOAD_TOOL_TMPL = downcall("vf_stone_upload_tool_template",
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
     private static final MethodHandle MH_STONE_UPLOAD_SKY = downcall("vf_stone_upload_sky_textures",
             FunctionDescriptor.ofVoid(C_PTR, C_PTR));
     private static final MethodHandle MH_STONE_GET_TIME_U = downcall("vf_stone_get_time_u",
@@ -267,6 +273,12 @@ public final class VoxelFlowNative {
     public static void stonePlace() {
         try { MH_STONE_PLACE.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
     }
+    public static boolean stoneHasOpenContainer() {
+        try { return ((int) MH_STONE_HAS_OPEN_CONTAINER.invokeExact()) != 0; } catch (Throwable t) { return false; }
+    }
+    public static void stoneCloseContainer() {
+        try { MH_STONE_CLOSE_CONTAINER.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
+    }
 
     public static void stonePickBlock() {
         try { MH_STONE_PICK_BLOCK.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
@@ -339,6 +351,10 @@ public final class VoxelFlowNative {
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
+    public static void stoneUploadToolTemplate(int toolClass, int matSlot, ByteBuffer rgba16Direct) {
+        try { MH_STONE_UPLOAD_TOOL_TMPL.invokeExact(toolClass, matSlot, segOf(rgba16Direct)); }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
     public static void stoneUploadSkyTextures(ByteBuffer sunRgba32Direct, ByteBuffer moonRgba32Direct) {
         try { MH_STONE_UPLOAD_SKY.invokeExact(segOf(sunRgba32Direct), segOf(moonRgba32Direct)); }
         catch (Throwable t) { throw new RuntimeException(t); }

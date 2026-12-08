@@ -36,6 +36,22 @@ const vec2 QUAD_UVS[6] = vec2[6](
     vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
 );
 
+
+/* 6/20 LIGHT: Local per-block lighting profile (0=std, 1=metal, 2=soft_wrap, 3=emissive_soft, 4=emissive_bright) */
+float get_tex_light_profile(uint tex, float base_metal) {
+    /* Bright light sources: glowstone(14), lava(1056..1087), beacon(1173), 6/20 LIGHT bright(1248..1262 except redstone_torch/candle/campfire_log) */
+    if (tex == 14u || tex == 1173u || (tex >= 1056u && tex < 1088u)) return 4.0;
+    if (tex == 1248u || tex == 1249u || tex == 1251u || tex == 1252u ||
+        tex == 1255u || tex == 1256u || (tex >= 1257u && tex <= 1262u)) return 4.0;
+    /* Soft emissive: lit furnaces(1154,1158,1162), redstone_torch(1250), candle(1253), campfire_log_lit(1254) */
+    if (tex == 1154u || tex == 1158u || tex == 1162u ||
+        tex == 1250u || tex == 1253u || tex == 1254u) return 3.0;
+    /* Soft wrap-diffuse + ambient lift: chests/latches/interiors (1141..1146, 1179..1180, 1198..1199) & leaves (1241..1243) */
+    if ((tex >= 1141u && tex <= 1146u) || tex == 1179u || tex == 1180u ||
+        tex == 1198u || tex == 1199u || (tex >= 1241u && tex <= 1243u)) return 2.0;
+    return base_metal;
+}
+
 void main() {
     uint face_idx = uint(gl_VertexIndex) / 6u;
     uint corner   = uint(gl_VertexIndex) % 6u;
@@ -57,7 +73,53 @@ void main() {
     uint ao_bits = (hi >> 8) & 0xFFu;
     v_AO = 0.65 + 0.35 * (float((ao_bits >> ((corner & 3u) * 2u)) & 3u) / 3.0);
 
-    if (pbr_tag == 2u) {
+    if (pbr_tag == 3u) {
+        /* Sub-voxel face (3/20 SHAPE): u0(4)|v0(4)|du_m1(4)|dv_m1(4)|depth4(4)|ao(8)|3(4) */
+        float u0 = float(hi & 15u) * 0.0625;
+        float v0 = float((hi >> 4u) & 15u) * 0.0625;
+        float du = float(((hi >> 8u) & 15u) + 1u) * 0.0625;
+        float dv = float(((hi >> 12u) & 15u) + 1u) * 0.0625;
+        uint  d4 = (hi >> 16u) & 15u;
+        float dep = float(((nrm & 1u) == 0u) ? (d4 + 1u) : d4) * 0.0625;
+        uint  sao = (hi >> 20u) & 0xFFu;
+        v_AO = 0.65 + 0.35 * (float((sao >> ((corner & 3u) * 2u)) & 3u) / 3.0);
+
+        vec3 lpos;
+        if (nrm < 2u) {
+            /* +Z / -Z: u = X, v = Y (bottom-up), depth = Z */
+            float lx = u0 + qoff.x * du;
+            float ly = v0 + qoff.y * dv;
+            lpos = vec3(lx, ly, dep);
+            v_UV = vec2((nrm == 0u) ? lx : (1.0 - lx), 1.0 - ly);
+        } else if (nrm < 4u) {
+            /* +X / -X: u = Z, v = Y (bottom-up), depth = X */
+            float lz = u0 + qoff.z * du;
+            float ly = v0 + qoff.y * dv;
+            lpos = vec3(dep, ly, lz);
+            v_UV = vec2((nrm == 2u) ? (1.0 - lz) : lz, 1.0 - ly);
+        } else {
+            /* +Y / -Y: u = X, v = Z, depth = Y */
+            float lx = u0 + qoff.x * du;
+            float lz = v0 + qoff.z * dv;
+            lpos = vec3(lx, dep, lz);
+            v_UV = vec2(lx, lz);
+        }
+        world_pos = vec3(sec_origin) + bpos + lpos;
+        /* 6/20 LIGHT: Exact UV crop for wall/floor torches, lanterns & stacked candles */
+        float q_u = (nrm < 2u) ? qoff.x : ((nrm < 4u) ? qoff.z : qoff.x);
+        float q_v = (nrm < 4u) ? qoff.y : qoff.z;
+        if (v_TexLayer >= 1248u && v_TexLayer <= 1250u) {
+            if (nrm < 4u) v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(1.0, 6.0/16.0, q_v));
+            else          v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(6.0/16.0, 8.0/16.0, q_v));
+        } else if (v_TexLayer == 1251u || v_TexLayer == 1252u) {
+            if (nrm < 4u) v_UV = vec2(mix(0.0, 6.0/16.0, q_u), mix(9.0/16.0, 2.0/16.0, q_v));
+            else          v_UV = vec2(mix(0.0, 6.0/16.0, q_u), mix(9.0/16.0, 15.0/16.0, q_v));
+        } else if (v_TexLayer == 1253u) {
+            if (nrm < 4u) v_UV = vec2(mix(0.0, 2.0/16.0, q_u), mix(14.0/16.0, 8.0/16.0, q_v));
+            else          v_UV = vec2(mix(0.0, 2.0/16.0, q_u), mix(6.0/16.0, 8.0/16.0, q_v));
+        }
+        v_Mat = vec2(0.82, 0.0);
+    } else if (pbr_tag == 2u) {
         /* Fluid face: hi bits 25..27 = level (0..7), bit 24 = falling, bits 16..23 = roughness */
         uint fl_lvl  = (hi >> 25) & 7u;
         uint fl_fall = (hi >> 24) & 1u;
@@ -85,6 +147,7 @@ void main() {
     } else {
         v_Mat = vec2(0.85, 0.0);
     }
+    v_Mat.y = get_tex_light_profile(v_TexLayer, v_Mat.y);
     v_WorldPos = world_pos;
 
     vec4 clip = u_ViewProj * vec4(world_pos - u_CamPos.xyz, 1.0);

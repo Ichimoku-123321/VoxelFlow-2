@@ -43,9 +43,22 @@ const vec2 QUAD_UVS[6] = vec2[6](
     vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
 );
 
+
+float get_dyn_light_profile(uint tex) {
+    if (tex == 14u || tex == 1173u || (tex >= 1056u && tex < 1088u)) return 4.0;
+    if (tex == 1248u || tex == 1249u || tex == 1251u || tex == 1252u ||
+        tex == 1255u || tex == 1256u || (tex >= 1257u && tex <= 1262u)) return 4.0;
+    if (tex == 1154u || tex == 1158u || tex == 1162u ||
+        tex == 1215u || tex == 1250u || tex == 1253u || tex == 1254u) return 3.0;
+    if ((tex >= 1141u && tex <= 1146u) || tex == 1179u || tex == 1180u ||
+        (tex >= 1241u && tex <= 1243u)) return 2.0;
+    return 0.0;
+}
+
 void main() {
     DynInstance inst = g_dyn[gl_InstanceIndex];
-    uint segs = max(inst.segs, 1u);
+    bool is_hinge = (inst.segs == 0x80000000u);
+    uint segs = is_hinge ? 1u : max(inst.segs, 1u);
     uint seg  = uint(gl_VertexIndex) / 36u;
     uint rem  = uint(gl_VertexIndex) % 36u;
     uint nrm  = rem / 6u;
@@ -54,21 +67,36 @@ void main() {
     float t0 = float(seg) / float(segs);
     float t1 = float(seg + 1u) / float(segs);
     vec3 local = QUAD_OFFSETS[nrm][corner];
-    float t = mix(t0, t1, local.y);
-    float sy = clamp(1.0 + inst.deform, 0.5, 1.5);
-    float sxz = inversesqrt(sy);
-    vec3 p = vec3((local.x - 0.5) * inst.size.x * sxz, t * inst.size.y * sy, (local.z - 0.5) * inst.size.z * sxz);
-    float c = cos(inst.rot_y), s = sin(inst.rot_y);
-    vec3 rp = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
-    rp.x += inst.bend.x * (t * t);
-    rp.z += inst.bend.y * (t * t);
-    vec3 world_pos = inst.pos + rp;
+    vec3 world_pos;
     vec3 rn = FACE_NORMALS[nrm];
-    v_Normal = vec3(rn.x * c - rn.z * s, rn.y, rn.x * s + rn.z * c);
+    if (is_hinge) {
+        /* Articulated hinged bone: pivot at local (x=0, y=0, z=0), pitch=bend.x, child_y=bend.y, child_z=deform */
+        vec3 bp = vec3((local.x - 0.5) * inst.size.x,
+                       local.y * inst.size.y + inst.bend.y,
+                       local.z * inst.size.z + inst.deform);
+        float cp = cos(inst.bend.x), sp = sin(inst.bend.x);
+        vec3 pp = vec3(bp.x, bp.y * cp - bp.z * sp, bp.y * sp + bp.z * cp);
+        vec3 pn = vec3(rn.x, rn.y * cp - rn.z * sp, rn.y * sp + rn.z * cp);
+        float cy = cos(inst.rot_y), sy_r = sin(inst.rot_y);
+        vec3 rp = vec3(pp.x * cy - pp.z * sy_r, pp.y, pp.x * sy_r + pp.z * cy);
+        world_pos = inst.pos + rp;
+        v_Normal  = vec3(pn.x * cy - pn.z * sy_r, pn.y, pn.x * sy_r + pn.z * cy);
+    } else {
+        float t = mix(t0, t1, local.y);
+        float sy = clamp(1.0 + inst.deform, 0.5, 1.5);
+        float sxz = inversesqrt(sy);
+        vec3 p = vec3((local.x - 0.5) * inst.size.x * sxz, t * inst.size.y * sy, (local.z - 0.5) * inst.size.z * sxz);
+        float c = cos(inst.rot_y), s = sin(inst.rot_y);
+        vec3 rp = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+        rp.x += inst.bend.x * (t * t);
+        rp.z += inst.bend.y * (t * t);
+        world_pos = inst.pos + rp;
+        v_Normal  = vec3(rn.x * c - rn.z * s, rn.y, rn.x * s + rn.z * c);
+    }
     v_WorldPos = world_pos;
     v_TexLayer = inst.tex_layer;
     v_AO = 1.0;
-    v_Mat = vec2(0.75, 0.0);
+    v_Mat = vec2(0.75, get_dyn_light_profile(inst.tex_layer));
     vec2 uv = QUAD_UVS[corner];
     if (nrm < 4u) uv.y = mix(1.0 - t0, 1.0 - t1, local.y);
     v_UV = uv;

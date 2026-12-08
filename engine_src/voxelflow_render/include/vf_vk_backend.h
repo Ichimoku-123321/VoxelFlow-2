@@ -43,6 +43,11 @@ void vf_vk_draw_solid(const void *cmds, uint32_t cmd_count, const float vp[16],
                       const float cam_pos[3], const float fog_color[3], float fog_end);
 void vf_vk_draw_dynamic(const void *instances, uint32_t instance_count, const float vp[16],
                         const float cam_pos[3], const float fog_color[3], float fog_end);
+void vf_vk_upload_footprints(const uint16_t *rgba16f_64x64);
+void vf_vk_draw_flora(const void *flora_insts, uint32_t flora_count,
+                      const float wind_time[4], const float benders16[64],
+                      const float vp[16], const float cam_pos[3],
+                      const float fog_color[3], float fog_end);
 void vf_vk_draw_outline(const float vp[16], const float cam_pos[3], int32_t hx, int32_t hy, int32_t hz);
 void vf_vk_end_world_frame(void);
 

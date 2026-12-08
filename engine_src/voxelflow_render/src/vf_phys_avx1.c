@@ -11,6 +11,10 @@ void vf_phys_init(vf_phys_world_t *pw) {
     memset(pw, 0, sizeof(*pw));
 }
 
+void vf_phys_set_box_collider(vf_phys_world_t *pw, vf_world_box_hits_fn fn) {
+    if (pw) pw->box_hits = fn;
+}
+
 int vf_phys_has_avx2(void) {
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
     return __builtin_cpu_supports("avx2") ? 1 : 0;
@@ -209,8 +213,11 @@ void vf_phys_integrate_avx1(vf_phys_world_t *pw, float dt) {
 #endif
 }
 
-static int box_hits_world_coord(float cx, float by, float cz, float hw, float h,
-                                vf_world_solid_fn is_solid, int32_t out_hit[3]) {
+static int box_hits_world_ex(const vf_phys_world_t *pw, float cx, float by, float cz, float hw, float h,
+                             vf_world_solid_fn is_solid, int32_t out_hit[3], float *out_top_y) {
+    if (pw && pw->box_hits) {
+        return pw->box_hits(cx, by, cz, hw, h, out_hit, out_top_y);
+    }
     int32_t x0 = (int32_t)floorf(cx - hw + 0.001f);
     int32_t x1 = (int32_t)floorf(cx + hw - 0.001f);
     int32_t y0 = (int32_t)floorf(by + 0.001f);
@@ -222,6 +229,7 @@ static int box_hits_world_coord(float cx, float by, float cz, float hw, float h,
             for (int32_t ix = x0; ix <= x1; ++ix) {
                 if (is_solid(ix, iy, iz)) {
                     if (out_hit) { out_hit[0] = ix; out_hit[1] = iy; out_hit[2] = iz; }
+                    if (out_top_y) *out_top_y = (float)(iy + 1);
                     return 1;
                 }
             }
@@ -289,7 +297,7 @@ void vf_phys_collide_world_ex(vf_phys_world_t *pw, float dt,
                 float v2 = t->vx[ln] * t->vx[ln] + t->vy[ln] * t->vy[ln] + t->vz[ln] * t->vz[ln];
                 if (v2 < 1e-4f) {
                     if (((cur_tick ^ body_id) & 3u) == 0u) {
-                        if (!is_solid((int32_t)floorf(t->px[ln]), (int32_t)floorf(t->py[ln] - 0.05f), (int32_t)floorf(t->pz[ln]))) {
+                        if (!box_hits_world_ex(pw, t->px[ln], t->py[ln] - 0.06f, t->pz[ln], t->half_w[ln], 0.05f, is_solid, NULL, NULL)) {
                             t->flags[ln] &= ~VF_PHYS_FLAG_ONGROUND;
                         }
                     }
@@ -311,31 +319,68 @@ void vf_phys_collide_world_ex(vf_phys_world_t *pw, float dt,
             float sdt = dt / (float)steps;
 
             uint8_t grounded = 0;
+            uint8_t was_grounded = (fl & VF_PHYS_FLAG_ONGROUND) ? 1u : 0u;
             int32_t hit_blk[3] = { 0, 0, 0 };
             for (int st = 0; st < steps; ++st) {
                 float ny = t->py[ln] + t->vy[ln] * sdt;
-                if (!box_hits_world_coord(t->px[ln], ny, t->pz[ln], hw, hh, is_solid, hit_blk)) {
+                float top_y = 0.0f;
+                if (!box_hits_world_ex(pw, t->px[ln], ny, t->pz[ln], hw, hh, is_solid, hit_blk, &top_y)) {
                     t->py[ln] = ny;
                 } else {
                     if (t->vy[ln] < 0.0f) {
-                        t->py[ln] = floorf(t->py[ln] + 0.001f);
+                        if (top_y <= t->py[ln] + 0.08f && top_y >= ny - 0.08f) t->py[ln] = top_y;
+                        else t->py[ln] = floorf(t->py[ln] + 0.001f);
                         grounded = 1;
                     }
                     apply_impact_response(t, ln, &t->vy[ln], rest, 1, hit_blk, on_impact);
                 }
 
+                /* Horizontal X with on-ground Auto Step-Up (<= 0.55) + full ceiling check */
                 float nx = t->px[ln] + t->vx[ln] * sdt;
-                if (!box_hits_world_coord(nx, t->py[ln], t->pz[ln], hw, hh, is_solid, hit_blk)) {
+                float step_top = 0.0f;
+                if (!box_hits_world_ex(pw, nx, t->py[ln], t->pz[ln], hw, hh, is_solid, hit_blk, &step_top)) {
                     t->px[ln] = nx;
                 } else {
-                    apply_impact_response(t, ln, &t->vx[ln], rest, 0, hit_blk, on_impact);
+                    int stepped = 0;
+                    if (t->kind[ln] == VF_BODY_PLAYER && (was_grounded || grounded) && !(fl & VF_BODY_FLAG_FLY)) {
+                        float dy = step_top - t->py[ln];
+                        if (dy > 0.001f && dy <= 0.55f) {
+                            float cand_y = step_top + 0.001f;
+                            if (!box_hits_world_ex(pw, t->px[ln], cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL) &&
+                                !box_hits_world_ex(pw, nx,        cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL)) {
+                                pw->player_step_delta += (step_top - t->py[ln]);
+                                t->py[ln] = step_top;
+                                t->px[ln] = nx;
+                                grounded = 1;
+                                stepped = 1;
+                            }
+                        }
+                    }
+                    if (!stepped) apply_impact_response(t, ln, &t->vx[ln], rest, 0, hit_blk, on_impact);
                 }
 
+                /* Horizontal Z with on-ground Auto Step-Up (<= 0.55) + full ceiling check */
                 float nz = t->pz[ln] + t->vz[ln] * sdt;
-                if (!box_hits_world_coord(t->px[ln], t->py[ln], nz, hw, hh, is_solid, hit_blk)) {
+                step_top = 0.0f;
+                if (!box_hits_world_ex(pw, t->px[ln], t->py[ln], nz, hw, hh, is_solid, hit_blk, &step_top)) {
                     t->pz[ln] = nz;
                 } else {
-                    apply_impact_response(t, ln, &t->vz[ln], rest, 2, hit_blk, on_impact);
+                    int stepped = 0;
+                    if (t->kind[ln] == VF_BODY_PLAYER && (was_grounded || grounded) && !(fl & VF_BODY_FLAG_FLY)) {
+                        float dy = step_top - t->py[ln];
+                        if (dy > 0.001f && dy <= 0.55f) {
+                            float cand_y = step_top + 0.001f;
+                            if (!box_hits_world_ex(pw, t->px[ln], cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL) &&
+                                !box_hits_world_ex(pw, t->px[ln], cand_y, nz,        hw, hh, is_solid, NULL, NULL)) {
+                                pw->player_step_delta += (step_top - t->py[ln]);
+                                t->py[ln] = step_top;
+                                t->pz[ln] = nz;
+                                grounded = 1;
+                                stepped = 1;
+                            }
+                        }
+                    }
+                    if (!stepped) apply_impact_response(t, ln, &t->vz[ln], rest, 2, hit_blk, on_impact);
                 }
             }
 
@@ -491,12 +536,12 @@ void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
                             float s = (dy >= 0.0f) ? 1.0f : -1.0f;
                             float ny_i = ti->py[li] + s * oy * wi;
                             float ny_j = tj->py[lj] - s * oy * wj;
-                            if (!box_hits_world_coord(tj->px[lj], ny_j, tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL)) {
+                            if (!box_hits_world_ex(pw, tj->px[lj], ny_j, tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL)) {
                                 tj->py[lj] = ny_j;
                             } else {
                                 ny_i = ti->py[li] + s * oy;
                             }
-                            if (!box_hits_world_coord(ti->px[li], ny_i, ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL)) {
+                            if (!box_hits_world_ex(pw, ti->px[li], ny_i, ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
                                 ti->py[li] = ny_i;
                             }
                             float v_rel = (ti->vy[li] - tj->vy[lj]) * s;
@@ -510,7 +555,7 @@ void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
                             float s = (dx >= 0.0f) ? 1.0f : -1.0f;
                             float nx_i = ti->px[li] + s * ox * wi;
                             float nx_j = tj->px[lj] - s * ox * wj;
-                            int j_blocked = box_hits_world_coord(nx_j, tj->py[lj], tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL);
+                            int j_blocked = box_hits_world_ex(pw, nx_j, tj->py[lj], tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL);
                             if (!j_blocked) {
                                 tj->px[lj] = nx_j;
                                 float v_rel = (ti->vx[li] - tj->vx[lj]) * s;
@@ -522,14 +567,14 @@ void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
                             } else {
                                 nx_i = ti->px[li] + s * ox;
                             }
-                            if (!box_hits_world_coord(nx_i, ti->py[li], ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL)) {
+                            if (!box_hits_world_ex(pw, nx_i, ti->py[li], ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
                                 ti->px[li] = nx_i;
                             }
                         } else {
                             float s = (dz >= 0.0f) ? 1.0f : -1.0f;
                             float nz_i = ti->pz[li] + s * oz * wi;
                             float nz_j = tj->pz[lj] - s * oz * wj;
-                            int j_blocked = box_hits_world_coord(tj->px[lj], tj->py[lj], nz_j, tj->half_w[lj], tj->half_h[lj], is_solid, NULL);
+                            int j_blocked = box_hits_world_ex(pw, tj->px[lj], tj->py[lj], nz_j, tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL);
                             if (!j_blocked) {
                                 tj->pz[lj] = nz_j;
                                 float v_rel = (ti->vz[li] - tj->vz[lj]) * s;
@@ -541,7 +586,7 @@ void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
                             } else {
                                 nz_i = ti->pz[li] + s * oz;
                             }
-                            if (!box_hits_world_coord(ti->px[li], ti->py[li], nz_i, ti->half_w[li], ti->half_h[li], is_solid, NULL)) {
+                            if (!box_hits_world_ex(pw, ti->px[li], ti->py[li], nz_i, ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
                                 ti->pz[li] = nz_i;
                             }
                         }
