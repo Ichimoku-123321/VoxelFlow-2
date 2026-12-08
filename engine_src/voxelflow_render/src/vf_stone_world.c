@@ -763,7 +763,9 @@ static void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) 
     if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_DRUM && rk != VF_RS_KIND_DRUM) {
         uint8_t d = g_rs.drum_id[prev_id];
         if (d < VF_BB_MAX_DRUMS) {
-            g_bb_drums.used[d] = 0u;
+            vf_bb_card_free(&g_bb_cards, g_bb_drums.card_id[d]);
+            vf_bb_drum_free(&g_bb_drums, d);
+            memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
             if (g_open_drum == (int)d) g_open_drum = -1;
         }
     }
@@ -783,7 +785,7 @@ static void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) 
     /* Notify adjacent Observers looking at (wx, wy, wz) -> 2-tick pulse 15 */
     for (int d = 0; d < 6; ++d) {
         uint16_t oid = vf_rs_find(&g_rs, 0u, wx + VF_RS_DX[d], wy + VF_RS_DY[d], wz + VF_RS_DZ[d]);
-        if (oid != VF_RS_NONE && g_rs.kind[oid] == VF_RS_KIND_OBSERVER) {
+        if (oid != VF_RS_NONE && g_rs.kind[oid] == VF_RS_KIND_OBSERVER && g_rs.facing[oid] == (uint8_t)d) {
             g_rs.net_val[oid] = 15u;
             g_rs.state[oid]   = 15u;
             vf_rs_wake_island(&g_rs, g_rs.island_id[oid]);
@@ -4296,7 +4298,7 @@ void vf_stone_cycle_slot_block(int delta) {
 
 static void rs_piston_try_push(uint16_t pid, int sticky, int extend) {
     if (g_rs.cooldown[pid] > 0u) return;
-    int f = (int)(g_rs.facing[pid] & 5u);
+    int f = (g_rs.facing[pid] < 6u) ? (int)g_rs.facing[pid] : 0;
     int dx = VF_RS_DX[f], dy = VF_RS_DY[f], dz = VF_RS_DZ[f];
     int32_t bx = g_rs.wx[pid], by = g_rs.wy[pid], bz = g_rs.wz[pid];
     if (extend) {
@@ -4363,15 +4365,17 @@ static void rs_tnt_detonate(int32_t cx, int32_t cy, int32_t cz) {
 static void rs_step_world(void) {
     bb_ensure_procedural_textures();
     if (g_rs.node_count == 0u) return;
+    vf_rs_compile_dirty(&g_rs);
     int32_t pbx = (int32_t)floorf(g_phys.tiles[0].px[0]);
-    int32_t pby = (int32_t)floorf(g_phys.tiles[0].py[0] - 0.8f);
+    int32_t pby = (int32_t)floorf(g_phys.tiles[0].py[0] + 0.05f);
     int32_t pbz = (int32_t)floorf(g_phys.tiles[0].pz[0]);
 
     /* Refresh external sensors (daylight, pressure plates, tripwire, comparator container read) */
     uint8_t sun_lvl = (g_time_u < 0.666f) ? (uint8_t)(15.0f * sinf(g_time_u * 4.712389f)) : 0u;
     if (sun_lvl > 15u) sun_lvl = 15u;
 
-    for (uint16_t id = 0u; id < VF_RS_MAX_NODES; ++id) {
+    for (uint16_t ui = 0u; ui < g_rs.used_node_count; ++ui) {
+        uint16_t id = g_rs.used_nodes[ui];
         if (!g_rs.used[id]) continue;
         uint8_t k = g_rs.kind[id];
         if (k == VF_RS_KIND_DAYLIGHT) {
@@ -4381,14 +4385,14 @@ static void rs_step_world(void) {
                 vf_rs_wake_island(&g_rs, g_rs.island_id[id]);
             }
         } else if (k == VF_RS_KIND_PLATE || k == VF_RS_KIND_TRIPWIRE) {
-            uint8_t on = (g_rs.wx[id] == pbx && (g_rs.wy[id] == pby || g_rs.wy[id] == pby + 1) && g_rs.wz[id] == pbz) ? 15u : 0u;
+            uint8_t on = (g_rs.wx[id] == pbx && g_rs.wy[id] == pby && g_rs.wz[id] == pbz) ? 15u : 0u;
             if (g_rs.net_val[id] != on) {
                 g_rs.net_val[id] = on;
                 g_rs.state[id]   = on;
                 vf_rs_wake_island(&g_rs, g_rs.island_id[id]);
             }
         } else if (k == VF_RS_KIND_COMPARATOR) {
-            int f = (int)(g_rs.facing[id] & 5u);
+            int f = (g_rs.facing[id] < 6u) ? (int)g_rs.facing[id] : 0;
             int32_t cx = g_rs.wx[id] - VF_RS_DX[f], cy = g_rs.wy[id] - VF_RS_DY[f], cz = g_rs.wz[id] - VF_RS_DZ[f];
             uint16_t cid = vf_cont_hash_find(&g_cont, pack_blk_key(cx, cy, cz));
             uint8_t lvl = 0u;
@@ -4441,7 +4445,8 @@ static void rs_step_world(void) {
     vf_rs_step(&g_rs);
 
     /* Process rising/falling edge actuators */
-    for (uint16_t id = 0u; id < VF_RS_MAX_NODES; ++id) {
+    for (uint16_t ui = 0u; ui < g_rs.used_node_count; ++ui) {
+        uint16_t id = g_rs.used_nodes[ui];
         if (!g_rs.used[id]) continue;
         uint8_t k  = g_rs.kind[id];
         int was_on = (g_rs.prev_state[id] > 0u);
@@ -4473,6 +4478,7 @@ static void rs_step_world(void) {
                         }
                         sl[i].count--;
                         if (sl[i].count == 0u) sl[i] = (vf_inv_slot_t){0,0,0};
+                        cont_on_mutated(cid);
                         break;
                     }
                 }
@@ -5227,6 +5233,13 @@ void vf_stone_place(void) {
         if (rk == VF_RS_KIND_PISTON || rk == VF_RS_KIND_STICKY_PISTON || rk == VF_RS_KIND_OBSERVER) {
             if (g_last_pitch > 55.0f)       rfacing = 5u;
             else if (g_last_pitch < -55.0f) rfacing = 4u;
+        } else if (rk == VF_RS_KIND_TORCH) {
+            if (g_hit_ny == -1) return;
+            if (g_hit_nz ==  1)      rfacing = 1u;
+            else if (g_hit_nz == -1) rfacing = 2u;
+            else if (g_hit_nx ==  1) rfacing = 3u;
+            else if (g_hit_nx == -1) rfacing = 4u;
+            else                     rfacing = 0u;
         }
         int is_cube = (pdef->flags & VF_BLK_F_SOLID) != 0u;
         if (is_cube) {
@@ -5943,7 +5956,8 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
         lt->segs      = 0x80000000u;
     }
     /* 8A/20 REDSTONE — zero dirty_mesh GPU instanced rendering driven by g_rs.visual_power[] */
-    for (uint16_t id = 0u; id < VF_RS_MAX_NODES && cnt < max_cnt; ++id) {
+    for (uint16_t ui = 0u; ui < g_rs.used_node_count && cnt < max_cnt; ++ui) {
+        uint16_t id = g_rs.used_nodes[ui];
         if (!g_rs.used[id]) continue;
         uint8_t k = g_rs.kind[id];
         if (k == VF_RS_KIND_BLOCK || k == VF_RS_KIND_TORCH || k == VF_RS_KIND_OBSERVER ||
@@ -6017,6 +6031,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
             d->size[0] = 0.88f; d->size[1] = pwr > 0u ? 0.03f : 0.07f; d->size[2] = 0.88f;
             d->tex_layer = btex;
         } else if (k == VF_RS_KIND_DOOR) {
+            if (!is_rs_block(wbid)) { cnt--; continue; }
             int open = (pwr > 0u) ^ (g_rs.param[id] & 1u);
             int is_oak = (btex == 1325u);
             d->pos[0] = cx + (open ? 0.41f : 0.0f); d->pos[1] = cy + 0.50f; d->pos[2] = cz;
@@ -6249,7 +6264,7 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
     vf_gl_state_t *gl = vf_world_get_gl_state();
     if (!gl || !gl->initialized || g_sec_cnt == 0 || fb_w <= 0 || fb_h <= 0) return;
 
-    float alpha = g_accum * 60.0f;
+    float alpha = g_accum * 64.0f;
     if (alpha < 0.0f) alpha = 0.0f;
     if (alpha > 1.0f) alpha = 1.0f;
 
@@ -6858,6 +6873,20 @@ void vf_stone_drum_ui_action(int drum_idx, int action, int arg0, int arg1) {
             ins = (uint16_t)((ins & 0xFF00u) | lo);
         }
         g_bb_cards.code[cid][arg0] = ins;
+    }
+    if (action >= 1 && action <= 5) {
+        uint16_t nid = g_bb_drums.node_id[d];
+        if (nid < VF_RS_MAX_NODES && g_rs.used[nid] && g_rs.kind[nid] == VF_RS_KIND_DRUM) {
+            uint8_t best_out = 0u;
+            for (int p = 0; p < 6; ++p) {
+                uint8_t ov = g_bb_drums.out_port[d][p];
+                if (ov > best_out) best_out = ov;
+                g_rs.drum_port_out[d][p] = ov;
+            }
+            g_rs.net_val[nid] = best_out;
+            g_rs.state[nid]   = best_out;
+            vf_rs_wake_island(&g_rs, g_rs.island_id[nid]);
+        }
     }
 }
 

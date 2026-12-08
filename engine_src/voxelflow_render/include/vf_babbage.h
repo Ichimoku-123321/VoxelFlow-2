@@ -3,7 +3,7 @@
 
 /* ============================================================================
  * VoxelFlow 8B/20 REDSTONE — Babbage Analytical Drum, Punch-Card Pool & 8B Textures
- *  - Pure C11 DOD, zero OOP, zero heap allocations, all sizes powers of 2
+ *  - Pure C11 DOD, zero OOP, zero heap allocations, branchless ALU & VM core
  *  - 16-opcode, 16-bit ISA (64 instructions = 128B = 2 L1 cache lines)
  *  - 8x 8-bit registers (R0..R7), 6 latched I/O ports (N/S/E/W/U/D)
  *  - WFE (Wait-For-Event) 6-bit port mask -> 0% CPU while sleeping
@@ -54,7 +54,7 @@ enum {
     VF_BB_OP_WAIT = 15u  /* [op:4][mode:1][0:3][val8:8]       mode=0: sleep val8 ticks; mode=1: WFE mask */
 };
 
-/* 8 ALU block modes (1 << 3) */
+/* 8 ALU block modes (1 << 3) — indices 0..6 match VF_BB_OP_ADD..VF_BB_OP_SHR */
 enum {
     VF_ALU_ADD = 0u,
     VF_ALU_SUB = 1u,
@@ -89,24 +89,30 @@ static inline uint16_t vf_bb_enc_jcond(uint8_t op, uint8_t rd, uint8_t ra, uint8
     return (uint16_t)(((op & 15u) << 12u) | ((rd & 7u) << 9u) | ((ra & 7u) << 6u) | (addr6 & 63u));
 }
 static inline uint16_t vf_bb_enc_wait_ticks(uint8_t ticks) {
-    return (uint16_t)((VF_BB_OP_WAIT << 12u) | (uint16_t)(ticks ? ticks : 1u));
+    uint8_t t = (uint8_t)(ticks + (uint8_t)(ticks == 0u));
+    return (uint16_t)((VF_BB_OP_WAIT << 12u) | (uint16_t)t);
 }
 static inline uint16_t vf_bb_enc_wfe(uint8_t port_mask6) {
     return (uint16_t)((VF_BB_OP_WAIT << 12u) | (1u << 11u) | (uint16_t)(port_mask6 & 0x3Fu));
 }
 
+/* 100% branchless 8-bit ALU (zero switch/jump-table mispredicts) */
 static inline uint8_t vf_alu_eval(uint8_t mode, uint8_t a, uint8_t b) {
-    switch (mode & 7u) {
-        case VF_ALU_ADD: return (uint8_t)((a + b) & 0xFFu);
-        case VF_ALU_SUB: return (uint8_t)((a - b) & 0xFFu);
-        case VF_ALU_AND: return (uint8_t)(a & b);
-        case VF_ALU_OR:  return (uint8_t)(a | b);
-        case VF_ALU_XOR: return (uint8_t)(a ^ b);
-        case VF_ALU_SHL: return (uint8_t)((a << (b & 7u)) & 0xFFu);
-        case VF_ALU_SHR: return (uint8_t)(a >> (b & 7u));
-        case VF_ALU_CMP: return (uint8_t)((a == b ? 1u : 0u) | (a > b ? 2u : 0u) | (a < b ? 4u : 0u));
-        default:         return 0u;
-    }
+    uint8_t sh  = (uint8_t)(b & 7u);
+    uint8_t cmp = (uint8_t)(((uint32_t)(a == b)) |
+                            ((uint32_t)(a > b) << 1u) |
+                            ((uint32_t)(a < b) << 2u));
+    const uint8_t res[8] = {
+        (uint8_t)(a + b),
+        (uint8_t)(a - b),
+        (uint8_t)(a & b),
+        (uint8_t)(a | b),
+        (uint8_t)(a ^ b),
+        (uint8_t)((uint32_t)a << sh),
+        (uint8_t)(a >> sh),
+        cmp
+    };
+    return res[mode & 7u];
 }
 
 /* 256-slot SoA Punch-Card Pool (IDs 1..255; 0 = empty/no card) */
@@ -139,8 +145,9 @@ static inline void vf_bb_pools_init(vf_punchcard_pool_t *cp, vf_drum_pool_t *dp)
 }
 
 static inline uint8_t vf_bb_card_alloc(vf_punchcard_pool_t *cp, const char *label) {
+    uint8_t cand = cp->next_alloc;
+    cand = (uint8_t)(cand + (uint8_t)(cand == 0u));
     for (uint32_t k = 0u; k < VF_BB_CARD_POOL_CAP - 1u; ++k) {
-        uint8_t cand = (uint8_t)(((uint32_t)(cp->next_alloc - 1u + k) % (VF_BB_CARD_POOL_CAP - 1u)) + 1u);
         if (!cp->used[cand]) {
             cp->used[cand] = 1u;
             memset(cp->code[cand], 0, sizeof(cp->code[cand]));
@@ -148,76 +155,93 @@ static inline uint8_t vf_bb_card_alloc(vf_punchcard_pool_t *cp, const char *labe
             if (label) {
                 for (int i = 0; i < 15 && label[i]; ++i) cp->label[cand][i] = label[i];
             }
-            cp->next_alloc = (uint8_t)((cand % (VF_BB_CARD_POOL_CAP - 1u)) + 1u);
+            uint8_t nxt = (uint8_t)(cand + 1u);
+            cp->next_alloc = (uint8_t)(nxt + (uint8_t)(nxt == 0u));
             return cand;
         }
+        cand = (uint8_t)(cand + 1u);
+        cand = (uint8_t)(cand + (uint8_t)(cand == 0u));
     }
     return 0u;
 }
 
-/* Built-in 5 presets (0: Counter 0..255, 1: Blinker 10t, 2: WFE Door 0% CPU, 3: N+E->S Adder, 4: Auto Comparator) */
+static inline void vf_bb_card_free(vf_punchcard_pool_t *cp, uint8_t cid) {
+    if (cid == 0u) return;
+    cp->used[cid]  = 0u;
+    cp->next_alloc = cid;
+}
+
+/* Built-in 5 presets (0: Counter 0..255, 1: Blinker 10t, 2: WFE Door 0% CPU, 3: N+E->S Adder, 4: Threshold 200) */
 static inline void vf_bb_card_load_preset(vf_punchcard_pool_t *cp, uint8_t cid, int preset) {
     if (cid == 0u || !cp->used[cid]) return;
     uint16_t *c = cp->code[cid];
     memset(c, 0, sizeof(cp->code[cid]));
-    if (preset == 0) {
-        /* 0..255 Counter -> Port S every 4 ticks */
-        memcpy(cp->label[cid], "COUNTER_255", 12);
-        c[0] = vf_bb_enc_ldi(0, 0);
-        c[1] = vf_bb_enc_out(1, 0, 0, 0);          /* OUT S, R0 */
-        c[2] = vf_bb_enc_alu(VF_BB_OP_ADD, 0, 0, 1, 1); /* ADD R0, R0, #1 */
-        c[3] = vf_bb_enc_wait_ticks(4);
-        c[4] = vf_bb_enc_jmp(1);
-    } else if (preset == 1) {
-        /* Blinker: 15 <-> 0 on S every 10 ticks */
-        memcpy(cp->label[cid], "BLINK_10T", 10);
-        c[0] = vf_bb_enc_out(1, 0, 1, 15);
-        c[1] = vf_bb_enc_wait_ticks(10);
-        c[2] = vf_bb_enc_out(1, 0, 1, 0);
-        c[3] = vf_bb_enc_wait_ticks(10);
-        c[4] = vf_bb_enc_jmp(0);
-    } else if (preset == 2) {
-        /* WFE Reactive Door: sleeps 0% CPU until Port N changes, mirrors N -> S */
-        memcpy(cp->label[cid], "WFE_DOOR", 9);
-        c[0] = vf_bb_enc_wfe(1u << 0u);            /* WFE mask = N */
-        c[1] = vf_bb_enc_in(0, 0);                 /* IN R0, N */
-        c[2] = vf_bb_enc_out(1, 0, 0, 0);          /* OUT S, R0 */
-        c[3] = vf_bb_enc_jmp(0);
-    } else if (preset == 3) {
-        /* WFE Byte Adder: sleeps until N or E changes, writes (N + E) mod 256 to S */
-        memcpy(cp->label[cid], "WFE_ADD_NE", 11);
-        c[0] = vf_bb_enc_wfe((1u << 0u) | (1u << 2u));
-        c[1] = vf_bb_enc_in(0, 0);
-        c[2] = vf_bb_enc_in(1, 2);
-        c[3] = vf_bb_enc_alu(VF_BB_OP_ADD, 2, 0, 0, 1);
-        c[4] = vf_bb_enc_out(1, 2, 0, 0);
-        c[5] = vf_bb_enc_jmp(0);
-    } else {
-        /* Threshold Alarm: WFE on N, if N < 200 -> S=0 else S=255 */
-        memcpy(cp->label[cid], "THRESH_200", 11);
-        c[0] = vf_bb_enc_ldi(1, 200);
-        c[1] = vf_bb_enc_wfe(1u << 0u);
-        c[2] = vf_bb_enc_in(0, 0);
-        c[3] = vf_bb_enc_jcond(VF_BB_OP_JLT, 0, 1, 6);
-        c[4] = vf_bb_enc_ldi(2, 255);
-        c[5] = vf_bb_enc_jmp(7);
-        c[6] = vf_bb_enc_ldi(2, 0);
-        c[7] = vf_bb_enc_out(1, 2, 0, 0);
-        c[8] = vf_bb_enc_jmp(1);
+    memset(cp->label[cid], 0, sizeof(cp->label[cid]));
+
+    switch (preset) {
+        case 0:
+            /* 0..255 Counter -> Port S every 4 ticks */
+            memcpy(cp->label[cid], "COUNTER_255", 12);
+            c[0] = vf_bb_enc_ldi(0, 0);
+            c[1] = vf_bb_enc_out(1, 0, 0, 0);               /* OUT S, R0 */
+            c[2] = vf_bb_enc_alu(VF_BB_OP_ADD, 0, 0, 1, 1); /* ADD R0, R0, #1 */
+            c[3] = vf_bb_enc_wait_ticks(4);
+            c[4] = vf_bb_enc_jmp(1);
+            break;
+        case 1:
+            /* Blinker: 15 <-> 0 on S every 10 ticks */
+            memcpy(cp->label[cid], "BLINK_10T", 10);
+            c[0] = vf_bb_enc_out(1, 0, 1, 15);
+            c[1] = vf_bb_enc_wait_ticks(10);
+            c[2] = vf_bb_enc_out(1, 0, 1, 0);
+            c[3] = vf_bb_enc_wait_ticks(10);
+            c[4] = vf_bb_enc_jmp(0);
+            break;
+        case 2:
+            /* WFE Reactive Door: sleeps 0% CPU until Port N changes, mirrors N -> S */
+            memcpy(cp->label[cid], "WFE_DOOR", 9);
+            c[0] = vf_bb_enc_wfe(1u << 0u);                 /* WFE mask = N */
+            c[1] = vf_bb_enc_in(0, 0);                      /* IN R0, N */
+            c[2] = vf_bb_enc_out(1, 0, 0, 0);               /* OUT S, R0 */
+            c[3] = vf_bb_enc_jmp(0);
+            break;
+        case 3:
+            /* WFE Byte Adder: sleeps until N or E changes, writes (N + E) mod 256 to S */
+            memcpy(cp->label[cid], "WFE_ADD_NE", 11);
+            c[0] = vf_bb_enc_wfe((1u << 0u) | (1u << 2u));
+            c[1] = vf_bb_enc_in(0, 0);
+            c[2] = vf_bb_enc_in(1, 2);
+            c[3] = vf_bb_enc_alu(VF_BB_OP_ADD, 2, 0, 0, 1);
+            c[4] = vf_bb_enc_out(1, 2, 0, 0);
+            c[5] = vf_bb_enc_jmp(0);
+            break;
+        default:
+            /* Threshold Alarm: WFE on N, if N < 200 -> S=0 else S=255 */
+            memcpy(cp->label[cid], "THRESH_200", 11);
+            c[0] = vf_bb_enc_ldi(1, 200);
+            c[1] = vf_bb_enc_wfe(1u << 0u);
+            c[2] = vf_bb_enc_in(0, 0);
+            c[3] = vf_bb_enc_jcond(VF_BB_OP_JLT, 0, 1, 6);
+            c[4] = vf_bb_enc_ldi(2, 255);
+            c[5] = vf_bb_enc_jmp(7);
+            c[6] = vf_bb_enc_ldi(2, 0);
+            c[7] = vf_bb_enc_out(1, 2, 0, 0);
+            c[8] = vf_bb_enc_jmp(1);
+            break;
     }
 }
 
 static inline uint8_t vf_bb_drum_alloc(vf_drum_pool_t *dp, uint16_t node_id) {
     for (uint8_t i = 0u; i < VF_BB_MAX_DRUMS; ++i) {
         if (!dp->used[i]) {
-            dp->used[i]       = 1u;
-            dp->card_id[i]    = 0u;
-            dp->pc[i]         = 0u;
-            dp->wait_ticks[i] = 0u;
-            dp->wfe_mask[i]   = 0u;
-            dp->paused[i]     = 0u;
-            dp->node_id[i]    = node_id;
-            dp->total_steps[i]= 0u;
+            dp->used[i]        = 1u;
+            dp->card_id[i]     = 0u;
+            dp->pc[i]          = 0u;
+            dp->wait_ticks[i]  = 0u;
+            dp->wfe_mask[i]    = 0u;
+            dp->paused[i]      = 0u;
+            dp->node_id[i]     = node_id;
+            dp->total_steps[i] = 0u;
             memset(dp->regs[i], 0, VF_BB_REGS);
             memset(dp->in_port[i], 0, VF_BB_PORTS);
             memset(dp->out_port[i], 0, VF_BB_PORTS);
@@ -227,25 +251,35 @@ static inline uint8_t vf_bb_drum_alloc(vf_drum_pool_t *dp, uint16_t node_id) {
     return 0xFFu;
 }
 
-static inline void vf_bb_drum_reset(vf_drum_pool_t *dp, uint8_t d) {
-    if (d >= VF_BB_MAX_DRUMS || !dp->used[d]) return;
-    dp->pc[d]         = 0u;
+static inline void vf_bb_drum_free(vf_drum_pool_t *dp, uint8_t d) {
+    if (d >= VF_BB_MAX_DRUMS) return;
+    dp->used[d]       = 0u;
+    dp->card_id[d]    = 0u;
     dp->wait_ticks[d] = 0u;
     dp->wfe_mask[d]   = 0u;
-    dp->total_steps[d]= 0u;
+    dp->paused[d]     = 0u;
+}
+
+static inline void vf_bb_drum_reset(vf_drum_pool_t *dp, uint8_t d) {
+    if (d >= VF_BB_MAX_DRUMS || !dp->used[d]) return;
+    dp->pc[d]          = 0u;
+    dp->wait_ticks[d]  = 0u;
+    dp->wfe_mask[d]    = 0u;
+    dp->total_steps[d] = 0u;
     memset(dp->regs[d], 0, VF_BB_REGS);
     memset(dp->out_port[d], 0, VF_BB_PORTS);
 }
 
-/* Execute 1 instruction on drum d. Returns 1 if drum yielded (WAIT/WFE/no-card), 0 to keep stepping. */
-static inline int vf_bb_drum_exec_one(const vf_punchcard_pool_t *cp, vf_drum_pool_t *dp,
-                                      uint8_t d, int *out_changed)
+/* Hot inner op step: register-resident pointers, branchless ALU/JCC/IN/OUT/WAIT.
+ * Returns 1 if drum yielded (WAIT/WFE), 0 to keep stepping. */
+static inline int vf_bb_exec_op_fast(const uint16_t *code, uint8_t *regs,
+                                     const uint8_t *in_p, uint8_t *out_p,
+                                     uint8_t *io_pc, uint8_t *out_wait,
+                                     uint8_t *out_wfe, int *out_changed)
 {
-    uint8_t cid = dp->card_id[d];
-    if (cid == 0u || !cp->used[cid]) return 1;
-    uint16_t ins = cp->code[cid][dp->pc[d] & VF_BB_CODE_MASK];
-    dp->pc[d] = (uint8_t)((dp->pc[d] + 1u) & VF_BB_CODE_MASK);
-    dp->total_steps[d]++;
+    uint8_t  pc  = (uint8_t)(*io_pc & VF_BB_CODE_MASK);
+    uint16_t ins = code[pc];
+    pc = (uint8_t)((pc + 1u) & VF_BB_CODE_MASK);
 
     uint8_t op  = (uint8_t)(ins >> 12u);
     uint8_t rd  = (uint8_t)((ins >> 9u) & 7u);
@@ -253,84 +287,156 @@ static inline int vf_bb_drum_exec_one(const vf_punchcard_pool_t *cp, vf_drum_poo
     uint8_t imm = (uint8_t)((ins >> 5u) & 1u);
     uint8_t v5  = (uint8_t)(ins & 31u);
     uint8_t a6  = (uint8_t)(ins & 63u);
-    uint8_t b   = imm ? v5 : dp->regs[d][v5 & 7u];
+
+    /* Branchless ALU fast path: opcodes 4..10 map 1:1 to VF_ALU_ADD..VF_ALU_SHR (0..6) */
+    uint8_t alu_op = (uint8_t)(op - VF_BB_OP_ADD);
+    if (alu_op <= (uint8_t)(VF_BB_OP_SHR - VF_BB_OP_ADD)) {
+        uint8_t m_imm = (uint8_t)(0u - (uint32_t)imm);
+        uint8_t b     = (uint8_t)((v5 & m_imm) | (regs[v5 & 7u] & (uint8_t)~m_imm));
+        regs[rd]      = vf_alu_eval(alu_op, regs[ra], b);
+        *io_pc        = pc;
+        return 0;
+    }
 
     switch (op) {
-        case VF_BB_OP_NOP: break;
-        case VF_BB_OP_LDI: dp->regs[d][rd] = (uint8_t)(ins & 0xFFu); break;
+        case VF_BB_OP_NOP:
+            break;
+        case VF_BB_OP_LDI:
+            regs[rd] = (uint8_t)(ins & 0xFFu);
+            break;
         case VF_BB_OP_IN: {
-            uint8_t pt = (uint8_t)(ins & 7u);
-            dp->regs[d][rd] = (pt < VF_BB_PORTS) ? dp->in_port[d][pt] : 0u;
+            uint8_t pt      = (uint8_t)(ins & 7u);
+            uint8_t valid   = (uint8_t)(0u - (uint32_t)(pt < VF_BB_PORTS));
+            uint8_t safe_pt = (uint8_t)(pt & valid);
+            regs[rd]        = (uint8_t)(in_p[safe_pt] & valid);
             break;
         }
         case VF_BB_OP_OUT: {
-            uint8_t pt = rd;
-            uint8_t val = imm ? v5 : dp->regs[d][ra];
-            if (pt < VF_BB_PORTS && dp->out_port[d][pt] != val) {
-                dp->out_port[d][pt] = val;
-                if (out_changed) *out_changed = 1;
-            }
+            uint8_t pt      = rd;
+            uint8_t m_imm   = (uint8_t)(0u - (uint32_t)imm);
+            uint8_t val     = (uint8_t)((v5 & m_imm) | (regs[ra] & (uint8_t)~m_imm));
+            uint8_t valid   = (uint8_t)(0u - (uint32_t)(pt < VF_BB_PORTS));
+            uint8_t safe_pt = (uint8_t)(pt & valid);
+            uint8_t old     = out_p[safe_pt];
+            uint8_t nv      = (uint8_t)((val & valid) | (old & (uint8_t)~valid));
+            out_p[safe_pt]  = nv;
+            *out_changed   |= (old != nv);
             break;
         }
-        case VF_BB_OP_ADD: dp->regs[d][rd] = (uint8_t)((dp->regs[d][ra] + b) & 0xFFu); break;
-        case VF_BB_OP_SUB: dp->regs[d][rd] = (uint8_t)((dp->regs[d][ra] - b) & 0xFFu); break;
-        case VF_BB_OP_AND: dp->regs[d][rd] = (uint8_t)(dp->regs[d][ra] & b); break;
-        case VF_BB_OP_OR:  dp->regs[d][rd] = (uint8_t)(dp->regs[d][ra] | b); break;
-        case VF_BB_OP_XOR: dp->regs[d][rd] = (uint8_t)(dp->regs[d][ra] ^ b); break;
-        case VF_BB_OP_SHL: dp->regs[d][rd] = (uint8_t)((dp->regs[d][ra] << (b & 7u)) & 0xFFu); break;
-        case VF_BB_OP_SHR: dp->regs[d][rd] = (uint8_t)(dp->regs[d][ra] >> (b & 7u)); break;
-        case VF_BB_OP_JMP: dp->pc[d] = a6; break;
-        case VF_BB_OP_JZ:  if (dp->regs[d][rd] == 0u) dp->pc[d] = a6; break;
-        case VF_BB_OP_JNZ: if (dp->regs[d][rd] != 0u) dp->pc[d] = a6; break;
-        case VF_BB_OP_JLT: if (dp->regs[d][rd] < dp->regs[d][ra]) dp->pc[d] = a6; break;
+        case VF_BB_OP_JMP:
+            pc = a6;
+            break;
+        case VF_BB_OP_JZ: {
+            uint8_t m = (uint8_t)(0u - (uint32_t)(regs[rd] == 0u));
+            pc = (uint8_t)((pc & (uint8_t)~m) | (a6 & m));
+            break;
+        }
+        case VF_BB_OP_JNZ: {
+            uint8_t m = (uint8_t)(0u - (uint32_t)(regs[rd] != 0u));
+            pc = (uint8_t)((pc & (uint8_t)~m) | (a6 & m));
+            break;
+        }
+        case VF_BB_OP_JLT: {
+            uint8_t m = (uint8_t)(0u - (uint32_t)(regs[rd] < regs[ra]));
+            pc = (uint8_t)((pc & (uint8_t)~m) | (a6 & m));
+            break;
+        }
         case VF_BB_OP_WAIT: {
-            uint8_t mode = (uint8_t)((ins >> 11u) & 1u);
-            uint8_t val8 = (uint8_t)(ins & 0xFFu);
-            if (mode == 0u) {
-                dp->wait_ticks[d] = val8 ? val8 : 1u;
-            } else {
-                dp->wfe_mask[d] = (uint8_t)(val8 & 0x3Fu);
-            }
+            uint8_t mode  = (uint8_t)((ins >> 11u) & 1u);
+            uint8_t val8  = (uint8_t)(ins & 0xFFu);
+            uint8_t m_wfe = (uint8_t)(0u - (uint32_t)mode);
+            uint8_t ticks = (uint8_t)(val8 + (uint8_t)(val8 == 0u));
+            *out_wait     = (uint8_t)(ticks & (uint8_t)~m_wfe);
+            *out_wfe      = (uint8_t)((val8 & 0x3Fu) & m_wfe);
+            *io_pc        = pc;
             return 1;
         }
-        default: break;
+        default:
+            break;
     }
+    *io_pc = pc;
     return 0;
 }
 
-/* Step drum d for 1 tick (respects WFE 0% CPU sleep, timed WAIT, paused, and 16 ops/tick budget).
+/* Execute 1 instruction on drum d (debugger single-step). Returns 1 if yielded/inactive. */
+static inline int vf_bb_drum_exec_one(const vf_punchcard_pool_t *cp, vf_drum_pool_t *dp,
+                                      uint8_t d, int *out_changed)
+{
+    if (d >= VF_BB_MAX_DRUMS || !dp->used[d]) return 1;
+    uint8_t cid = dp->card_id[d];
+    if (cid == 0u || !cp->used[cid]) return 1;
+
+    int local_changed = 0;
+    uint8_t pc = dp->pc[d];
+    int yielded = vf_bb_exec_op_fast(cp->code[cid], dp->regs[d],
+                                     dp->in_port[d], dp->out_port[d],
+                                     &pc, &dp->wait_ticks[d], &dp->wfe_mask[d],
+                                     &local_changed);
+    dp->pc[d] = pc;
+    dp->total_steps[d]++;
+    if (out_changed) *out_changed |= local_changed;
+    return yielded;
+}
+
+/* Step drum d for 1 tick (WFE 0% CPU sleep, timed WAIT, paused, 16 ops/tick budget).
  * Returns 1 if any latched out_port[] changed. */
 static inline int vf_bb_drum_step_tick(const vf_punchcard_pool_t *cp, vf_drum_pool_t *dp,
                                        uint8_t d, uint8_t changed_port_mask)
 {
-    if (d >= VF_BB_MAX_DRUMS || !dp->used[d] || dp->paused[d]) return 0;
-    if (dp->card_id[d] == 0u) return 0;
+    if (d >= VF_BB_MAX_DRUMS) return 0;
+    uint8_t cid = dp->card_id[d];
+    if (((uint8_t)(!dp->used[d]) | dp->paused[d] | (uint8_t)(cid == 0u)) != 0u) return 0;
+    if (!cp->used[cid]) return 0;
 
-    /* WFE sleep: 0% CPU until any masked port changes! */
-    if (dp->wfe_mask[d] != 0u) {
-        if ((changed_port_mask & dp->wfe_mask[d]) == 0u) return 0;
+    /* WFE sleep: 0% CPU until any masked port changes */
+    uint8_t wfe = dp->wfe_mask[d];
+    if (wfe != 0u) {
+        if ((changed_port_mask & wfe) == 0u) return 0;
         dp->wfe_mask[d] = 0u;
     }
     /* Timed sleep */
-    if (dp->wait_ticks[d] > 0u) {
-        dp->wait_ticks[d]--;
-        if (dp->wait_ticks[d] > 0u) return 0;
+    uint8_t wt = dp->wait_ticks[d];
+    if (wt > 0u) {
+        wt--;
+        dp->wait_ticks[d] = wt;
+        if (wt > 0u) return 0;
     }
 
-    int out_changed = 0;
+    const uint16_t *code  = cp->code[cid];
+    uint8_t        *regs  = dp->regs[d];
+    const uint8_t  *in_p  = dp->in_port[d];
+    uint8_t        *out_p = dp->out_port[d];
+    uint8_t         pc    = dp->pc[d];
+    uint32_t        steps = 0u;
+    int             out_changed = 0;
+
     for (uint32_t k = 0u; k < VF_BB_OPS_PER_TICK; ++k) {
-        if (vf_bb_drum_exec_one(cp, dp, d, &out_changed)) break;
+        steps++;
+        if (vf_bb_exec_op_fast(code, regs, in_p, out_p, &pc,
+                               &dp->wait_ticks[d], &dp->wfe_mask[d],
+                               &out_changed)) {
+            break;
+        }
     }
+    dp->pc[d]           = pc;
+    dp->total_steps[d] += steps;
     return out_changed;
 }
 
 /* ============================================================================
- * Procedural 16x16 Pixel-Art Generator for 8B Blocks (Zero External Assets Needed)
- *  - Colored pin terminals: White/Gray=A/D, Gold=SEL/CLK, Red=OUT
- *  - Crisp 3x5 glyphs on ALU top: + - & | ^ < > =
+ * Procedural 16x16 Pixel-Art Generator for 8B Blocks (Cold Startup Path)
+ *  - Colored pin terminals: White/Gray=A/D, Steel=B, Gold=SEL/CLK, Red=OUT
+ *  - Verified 3x5 octal glyphs on ALU top: + - & | ^ < > =
  * ============================================================================ */
-static inline void vf_bb_put_px(uint8_t rgba[1024], int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (x < 0 || x >= 16 || y < 0 || y >= 16) return;
+static inline uint8_t vf_bb_clamp_u8(int v) {
+    v &= ~(v >> 31);
+    return (uint8_t)(v > 255 ? 255 : v);
+}
+
+static inline void vf_bb_put_px(uint8_t rgba[1024], int x, int y,
+                                uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+{
+    if ((unsigned)x >= 16u || (unsigned)y >= 16u) return;
     int idx = (y * 16 + x) * 4;
     rgba[idx + 0] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = a;
 }
@@ -339,39 +445,37 @@ static inline void vf_bb_fill_plate_base(uint8_t rgba[1024], uint8_t r0, uint8_t
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16; ++x) {
             int border = (x == 0 || x == 15 || y == 0 || y == 15);
-            int noise = (((x * 37 + y * 17) & 7) - 3) * 3;
-            int r = (int)r0 + (border ? -35 : noise);
-            int g = (int)g0 + (border ? -35 : noise);
-            int b = (int)b0 + (border ? -35 : noise);
+            int noise  = (((x * 37 + y * 17) & 7) - 3) * 3;
+            int delta  = border ? -35 : noise;
             vf_bb_put_px(rgba, x, y,
-                         (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r)),
-                         (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g)),
-                         (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b)), 255u);
+                         vf_bb_clamp_u8((int)r0 + delta),
+                         vf_bb_clamp_u8((int)g0 + delta),
+                         vf_bb_clamp_u8((int)b0 + delta), 255u);
         }
     }
-    /* Pin terminals: Top(N)=Red OUT, Bottom(S)=White A/D, Left(W)=Silver B, Right(E)=Gold SEL/CLK */
+    /* Pin terminals: Top(N)=Red OUT, Bottom(S)=White A/D, Left(W)=Steel B, Right(E)=Gold SEL/CLK */
     for (int i = 6; i <= 9; ++i) {
-        vf_bb_put_px(rgba, i, 1,  235, 35, 25, 255);  /* OUT (Red) */
+        vf_bb_put_px(rgba, i, 1,  235, 35, 25, 255);
         vf_bb_put_px(rgba, i, 2,  255, 70, 50, 255);
-        vf_bb_put_px(rgba, i, 14, 225, 225, 230, 255);/* A/D (White) */
-        vf_bb_put_px(rgba, 1, i,  165, 190, 225, 255);/* B (Steel-blue) */
-        vf_bb_put_px(rgba, 14, i, 240, 195, 45, 255); /* SEL/CLK (Gold) */
+        vf_bb_put_px(rgba, i, 14, 225, 225, 230, 255);
+        vf_bb_put_px(rgba, 1, i,  165, 190, 225, 255);
+        vf_bb_put_px(rgba, 14, i, 240, 195, 45, 255);
     }
 }
 
 static inline void vf_bb_stamp_glyph3x5(uint8_t rgba[1024], int ox, int oy, uint8_t mode,
                                         uint8_t r, uint8_t g, uint8_t b)
 {
-    /* 3x5 bitmaps packed in 15 bits (row-major) for + - & | ^ < > = */
+    /* 3x5 bitmaps as 5-digit octal literals (1 octal digit = 1 3-bit row) */
     static const uint16_t GLYPHS[8] = {
-        0x0BA0u, /* + : 000 010 111 010 000 */
-        0x01C0u, /* - : 000 000 111 000 000 */
-        0x2D5Eu, /* & : 010 101 010 101 110 */
-        0x2492u, /* | : 010 010 010 010 010 */
-        0x2A00u, /* ^ : 010 101 000 000 000 */
-        0x1514u, /* < : 001 010 100 010 001 */
-        0x4494u, /* > : 100 010 001 010 100 */
-        0x0E38u  /* = : 000 111 000 111 000 */
+        002720u, /* + : 000 010 111 010 000 */
+        000700u, /* - : 000 000 111 000 000 */
+        025256u, /* & : 010 101 010 101 110 */
+        022222u, /* | : 010 010 010 010 010 */
+        025000u, /* ^ : 010 101 000 000 000 */
+        012421u, /* < : 001 010 100 010 001 */
+        042124u, /* > : 100 010 001 010 100 */
+        007070u  /* = : 000 111 000 111 000 */
     };
     uint16_t bits = GLYPHS[mode & 7u];
     for (int row = 0; row < 5; ++row) {
@@ -388,38 +492,37 @@ static inline void vf_bb_gen_tex16(uint32_t layer, uint8_t rgba[1024]) {
     if (layer == VF_RS8B_TEX_BUS_OFF || layer == VF_RS8B_TEX_BUS_ON) {
         int on = (layer == VF_RS8B_TEX_BUS_ON);
         for (int y = 0; y < 16; ++y) {
+            uint8_t stripe = ((y & 3) == 0) ? 20u : 0u;
             for (int x = 0; x < 16; ++x) {
-                int core = (x >= 5 && x <= 10);
-                int rim  = (x == 4 || x == 11);
-                if (core) {
-                    uint8_t stripe = ((y & 3) == 0) ? 20u : 0u;
+                if (x >= 5 && x <= 10) {
                     vf_bb_put_px(rgba, x, y,
                                  on ? (uint8_t)(235u + stripe) : (uint8_t)(110u + stripe),
                                  on ? 35u : 15u,
                                  on ? 20u : 15u, 255u);
-                } else if (rim) {
+                } else if (x == 4 || x == 11) {
                     vf_bb_put_px(rgba, x, y, 130, 136, 145, 255);
                 }
             }
         }
     } else if (layer == VF_RS8B_TEX_MUX) {
         vf_bb_fill_plate_base(rgba, 128, 130, 138);
-        /* Y-fork trace inside MUX */
-        for (int i = 3; i <= 8; ++i) vf_bb_put_px(rgba, 7, i, 210, 40, 30, 255), vf_bb_put_px(rgba, 8, i, 210, 40, 30, 255);
+        for (int i = 3; i <= 8; ++i) {
+            vf_bb_put_px(rgba, 7, i, 210, 40, 30, 255);
+            vf_bb_put_px(rgba, 8, i, 210, 40, 30, 255);
+        }
         for (int i = 0; i < 4; ++i) {
             vf_bb_put_px(rgba, 7 - i, 9 + i, 210, 40, 30, 255);
             vf_bb_put_px(rgba, 8 + i, 9 + i, 240, 195, 45, 255);
         }
     } else if (layer == VF_RS8B_TEX_REG) {
         vf_bb_fill_plate_base(rgba, 118, 126, 142);
-        /* 8-bit register cell window */
-        for (int y = 5; y <= 10; ++y)
-            for (int x = 4; x <= 11; ++x)
-                vf_bb_put_px(rgba, x, y, (x == 4 || x == 11 || y == 5 || y == 10) ? 55 : 220,
-                             (x == 4 || x == 11 || y == 5 || y == 10) ? 60 : 50,
-                             (x == 4 || x == 11 || y == 5 || y == 10) ? 70 : 40, 255);
+        for (int y = 5; y <= 10; ++y) {
+            for (int x = 4; x <= 11; ++x) {
+                int rim = (x == 4 || x == 11 || y == 5 || y == 10);
+                vf_bb_put_px(rgba, x, y, rim ? 55 : 220, rim ? 60 : 50, rim ? 70 : 40, 255);
+            }
+        }
     } else if (layer == VF_RS8B_TEX_DRUM_SIDE || layer == VF_RS8B_TEX_DRUM_TOP) {
-        /* Analytical Babbage Drum: dark iron chassis + perforated bronze/steel cylinder */
         for (int y = 0; y < 16; ++y) {
             for (int x = 0; x < 16; ++x) {
                 int rim = (x <= 1 || x >= 14 || y <= 1 || y >= 14);
@@ -438,14 +541,12 @@ static inline void vf_bb_gen_tex16(uint32_t layer, uint8_t rgba[1024]) {
                 }
             }
         }
-        /* Status LED */
         vf_bb_put_px(rgba, 7, 2, 255, 50, 30, 255);
         vf_bb_put_px(rgba, 8, 2, 255, 50, 30, 255);
     } else if (layer == VF_RS8B_TEX_PUNCHCARD) {
-        /* Cream punch card with punched binary holes */
         for (int y = 2; y <= 13; ++y) {
             for (int x = 1; x <= 14; ++x) {
-                if (x == 1 && y == 2) continue; /* classic clipped top-left corner */
+                if (x == 1 && y == 2) continue;
                 int border = (x == 1 || x == 14 || y == 2 || y == 13);
                 int hole = (!border && (y == 5 || y == 8 || y == 10) && ((x * 5 + y * 3) & 3) == 0);
                 vf_bb_put_px(rgba, x, y,
