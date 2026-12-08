@@ -49,3 +49,10 @@ build_ubsan/
 /voxelflow_render/
 /voxelflow_world_nav/
 /CMakeLists.txt
+
+# VoxelFlow build & runtime dumps
+build_*/
+engine_src/build_*/
+*.db
+*.jsonl
+a.out

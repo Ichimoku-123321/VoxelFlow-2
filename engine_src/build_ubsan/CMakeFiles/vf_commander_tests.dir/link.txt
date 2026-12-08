@@ -1,1 +1,0 @@
-/usr/bin/cc -fsanitize=undefined -fno-sanitize-recover=all -UNDEBUG -O2 -g -DNDEBUG -Wl,--dependency-file=CMakeFiles/vf_commander_tests.dir/link.d CMakeFiles/vf_commander_tests.dir/voxelflow_ai/tests/test_commander.c.o -o vf_commander_tests  -Wl,-rpath,/home/ichimoku/dev/voxelflow/engine_src/build_ubsan libvoxelflow.so -lm -ldl

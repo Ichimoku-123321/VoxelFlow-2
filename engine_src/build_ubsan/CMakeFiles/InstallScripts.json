@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/ichimoku/dev/voxelflow/engine_src/build_ubsan/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
