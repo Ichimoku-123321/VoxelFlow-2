@@ -22,6 +22,7 @@
 #define VF_BB_OPS_PER_TICK     16u   /* 1 << 4 max instructions/tick per drum */
 #define VF_BB_REGS             8u    /* 1 << 3 registers R0..R7 */
 #define VF_BB_PORTS            6u    /* 0:N(-Z), 1:S(+Z), 2:E(+X), 3:W(-X), 4:U(+Y), 5:D(-Y) */
+#define VF_BB_PORT_STRIDE      8u    /* 1 << 3 power-of-2 SoA stride (<< 3, zero mul-by-6) */
 
 /* 8B Procedural Texture Layer Map (1336..1351, 16 layers = 1 << 4) */
 #define VF_RS8B_TEX_BASE       1336u
@@ -132,8 +133,8 @@ typedef struct vf_drum_pool {
     uint8_t  wfe_mask[VF_BB_MAX_DRUMS];              /* >0: sleeping on 6-bit port mask (0% CPU!) */
     uint8_t  paused[VF_BB_MAX_DRUMS];                /* 1 = debugger paused */
     uint8_t  regs[VF_BB_MAX_DRUMS][VF_BB_REGS];      /* R0..R7 */
-    uint8_t  in_port[VF_BB_MAX_DRUMS][VF_BB_PORTS];  /* sampled inputs */
-    uint8_t  out_port[VF_BB_MAX_DRUMS][VF_BB_PORTS]; /* latched outputs (persist during WAIT/WFE!) */
+    uint8_t  in_port[VF_BB_MAX_DRUMS][VF_BB_PORT_STRIDE];  /* sampled inputs (stride 8 = 1<<3) */
+    uint8_t  out_port[VF_BB_MAX_DRUMS][VF_BB_PORT_STRIDE]; /* latched outputs (stride 8 = 1<<3) */
     uint16_t node_id[VF_BB_MAX_DRUMS];               /* linked redstone node */
     uint32_t total_steps[VF_BB_MAX_DRUMS];
 } vf_drum_pool_t;
@@ -243,8 +244,8 @@ static inline uint8_t vf_bb_drum_alloc(vf_drum_pool_t *dp, uint16_t node_id) {
             dp->node_id[i]     = node_id;
             dp->total_steps[i] = 0u;
             memset(dp->regs[i], 0, VF_BB_REGS);
-            memset(dp->in_port[i], 0, VF_BB_PORTS);
-            memset(dp->out_port[i], 0, VF_BB_PORTS);
+            memset(dp->in_port[i], 0, VF_BB_PORT_STRIDE);
+            memset(dp->out_port[i], 0, VF_BB_PORT_STRIDE);
             return i;
         }
     }
@@ -267,7 +268,7 @@ static inline void vf_bb_drum_reset(vf_drum_pool_t *dp, uint8_t d) {
     dp->wfe_mask[d]    = 0u;
     dp->total_steps[d] = 0u;
     memset(dp->regs[d], 0, VF_BB_REGS);
-    memset(dp->out_port[d], 0, VF_BB_PORTS);
+    memset(dp->out_port[d], 0, VF_BB_PORT_STRIDE);
 }
 
 /* Hot inner op step: register-resident pointers, branchless ALU/JCC/IN/OUT/WAIT.
@@ -516,6 +517,11 @@ static inline void vf_bb_gen_tex16(uint32_t layer, uint8_t rgba[1024]) {
         }
     } else if (layer == VF_RS8B_TEX_REG) {
         vf_bb_fill_plate_base(rgba, 118, 126, 142);
+        /* REG pin color sync: CLK (gold) on Left/W (side_drv), RST (steel-blue) on Right/E (c_drv) */
+        for (int y = 6; y <= 9; ++y) {
+            for (int x = 0; x <= 2; ++x)   vf_bb_put_px(rgba, x, y, 240, 195, 45, 255);
+            for (int x = 13; x <= 15; ++x) vf_bb_put_px(rgba, x, y, 95, 165, 225, 255);
+        }
         for (int y = 5; y <= 10; ++y) {
             for (int x = 4; x <= 11; ++x) {
                 int rim = (x == 4 || x == 11 || y == 5 || y == 10);

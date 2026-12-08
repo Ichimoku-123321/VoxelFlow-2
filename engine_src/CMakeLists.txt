@@ -34,7 +34,13 @@ set(VF_COMMON_SOURCES
     voxelflow_render/src/vf_gl46_menu.c
     voxelflow_render/src/vf_ui.c
     voxelflow_render/src/vf_vk_backend.c
-    voxelflow_render/src/vf_stone_world.c
+    voxelflow_render/src/vf_world_blocks.c
+    voxelflow_render/src/vf_world_mesh.c
+    voxelflow_render/src/vf_world_fluids_flora.c
+    voxelflow_render/src/vf_world_containers.c
+    voxelflow_render/src/vf_world_redstone.c
+    voxelflow_render/src/vf_world_player.c
+    voxelflow_render/src/vf_world_save.c
     voxelflow_render/src/vf_phys_avx1.c
     voxelflow_render/src/vf_phys_avx2.c
     voxelflow_render/src/vf_task_dag.c

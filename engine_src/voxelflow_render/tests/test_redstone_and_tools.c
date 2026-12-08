@@ -502,6 +502,13 @@ static void test_8b_babbage_drum_isa_wfe(void) {
     assert(px_is_rgb(rgba, 6, 5, 255, 95, 55) && px_is_rgb(rgba, 8, 7, 255, 95, 55));
     assert(px_is_rgb(rgba, 6, 9, 255, 95, 55) && px_is_rgb(rgba, 7, 7, 42, 44, 52));
 
+    /* Verify 8B polish: power-of-2 port stride (8 = 1<<3) & synced REG CLK(gold Left/W)/RST(steel-blue Right/E) */
+    assert(VF_BB_PORT_STRIDE == 8u);
+    assert(sizeof(dp.in_port[0]) == 8u && sizeof(dp.out_port[0]) == 8u);
+    vf_bb_gen_tex16(VF_RS8B_TEX_REG, rgba);
+    assert(px_is_rgb(rgba, 1, 7, 240, 195, 45));   /* CLK gold Left/W */
+    assert(px_is_rgb(rgba, 14, 7, 95, 165, 225)); /* RST steel-blue Right/E */
+
     printf("[PASS] test_8b_babbage_drum_isa_wfe (full 16-op ISA, WFE 0%% CPU, glyphs verified)\n");
 }
 

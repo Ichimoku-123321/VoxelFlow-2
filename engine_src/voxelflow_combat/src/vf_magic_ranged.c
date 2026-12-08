@@ -10,6 +10,7 @@ void vf_wheel_init(vf_timing_wheel_t *wheel) {
         wheel->nodes[i].next_in_bucket = (int32_t)(i + 1u);
     }
     wheel->nodes[VF_MAX_ACTIVE_TIMERS - 1u].next_in_bucket = -1;
+    wheel->perm_head    = -1;
     wheel->free_head    = 0;
     wheel->active_count = 0;
 }
@@ -77,6 +78,19 @@ int vf_apply_channel_effect(vf_combat_world_t *world, uint32_t entity_id,
 
     if (duration_ticks > 0) {
         vf_wheel_schedule(world, entity_id, channel, duration_ticks, cure_flags, delta);
+    } else if (cure_flags != 0u && world->wheel.free_head != UINT32_MAX) {
+        /* Permanent curable buff: link into wheel.perm_head so vf_cure_status can remove it */
+        vf_timing_wheel_t *w = &world->wheel;
+        uint32_t node_idx = w->free_head;
+        int32_t next_free = w->nodes[node_idx].next_in_bucket;
+        w->free_head = (next_free >= 0) ? (uint32_t)next_free : UINT32_MAX;
+        w->nodes[node_idx].entity_id      = entity_id;
+        w->nodes[node_idx].channel        = channel;
+        w->nodes[node_idx].cure_flags     = cure_flags;
+        w->nodes[node_idx].delta          = delta;
+        w->nodes[node_idx].next_in_bucket = w->perm_head;
+        w->perm_head                      = (int32_t)node_idx;
+        w->active_count++;
     }
     return 1;
 }
@@ -88,7 +102,7 @@ void vf_cure_status(vf_combat_world_t *world, uint32_t entity_id, uint16_t cure_
 
     if (!(t->active_cure_mask[ln] & cure_action_mask)) return;
 
-    /* Scan active timer nodes matching entity_id & cure_action_mask and neutralize them */
+    /* 1. Scan expiring timer buckets */
     for (uint32_t s = 0; s < VF_WHEEL_SLOTS; ++s) {
         int32_t cur = world->wheel.buckets[s];
         while (cur >= 0) {
@@ -99,6 +113,25 @@ void vf_cure_status(vf_combat_world_t *world, uint32_t entity_id, uint16_t cure_
                 if (t->buff_count[ln] > 0) t->buff_count[ln]--;
             }
             cur = n->next_in_bucket;
+        }
+    }
+    /* 2. Scan and unlink permanent curable buffs (duration_ticks == 0) */
+    int32_t *pp = &world->wheel.perm_head;
+    while (*pp >= 0) {
+        int32_t cur = *pp;
+        vf_buff_timer_node_t *n = &world->wheel.nodes[cur];
+        if (n->entity_id == entity_id && (n->cure_flags & cure_action_mask)) {
+            if (n->delta != 0.0f) {
+                t->channels[n->channel][ln] -= n->delta;
+                n->delta = 0.0f;
+                if (t->buff_count[ln] > 0) t->buff_count[ln]--;
+            }
+            *pp = n->next_in_bucket;
+            n->next_in_bucket = (world->wheel.free_head == UINT32_MAX) ? -1 : (int32_t)world->wheel.free_head;
+            world->wheel.free_head = (uint32_t)cur;
+            if (world->wheel.active_count > 0u) world->wheel.active_count--;
+        } else {
+            pp = &n->next_in_bucket;
         }
     }
     t->active_cure_mask[ln] &= ~cure_action_mask;
@@ -132,6 +165,11 @@ int vf_cast_artifact(vf_combat_world_t *world, uint32_t caster_id,
 
     ct->mana[c_ln]    -= art->mana_cost;
     ct->stamina[c_ln] -= art->stamina_cost;
+    if (ct->mana[c_ln] <= 0.0f) {
+        ct->mana[c_ln]   = 0.0f;
+        ct->flags[c_ln] &= ~VF_FLAG_ALIVE;
+        ct->flags[c_ln] |=  VF_FLAG_STAND;
+    }
 
     if (target_id < world->entity_count) {
         uint32_t t_ti = target_id >> VF_TILE_SHIFT, t_ln = target_id & VF_TILE_MASK;
@@ -222,9 +260,29 @@ uint32_t vf_step_projectiles(vf_combat_world_t *world,
 
         int hit_ent = 0;
         if (grid && step_len > 1e-5f) {
-            uint32_t cand_cnt = vf_spatial_query_segment(grid,
-                world->tiles[0].pos_x, world->tiles[0].pos_z,
-                ox, oz, nx, nz, candidates, 64);
+            /* AoSoA-safe spatial hash segment query (works for entity_count > VF_TILE_SIZE) */
+            int32_t cx0 = (int32_t)floorf(ox) >> 4, cz0 = (int32_t)floorf(oz) >> 4;
+            int32_t cx1 = (int32_t)floorf(nx) >> 4, cz1 = (int32_t)floorf(nz) >> 4;
+            int32_t min_cx = (cx0 < cx1) ? cx0 : cx1, max_cx = (cx0 > cx1) ? cx0 : cx1;
+            int32_t min_cz = (cz0 < cz1) ? cz0 : cz1, max_cz = (cz0 > cz1) ? cz0 : cz1;
+            uint32_t cand_cnt = 0u;
+            for (int32_t cz = min_cz; cz <= max_cz && cand_cnt < 64u; ++cz) {
+                for (int32_t cx = min_cx; cx <= max_cx && cand_cnt < 64u; ++cx) {
+                    uint32_t hh = (((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & VF_SPATIAL_MASK;
+                    int32_t cur = grid->head[hh];
+                    while (cur >= 0 && cand_cnt < 64u) {
+                        uint32_t eid = (uint32_t)cur;
+                        if (eid < world->entity_count) {
+                            const vf_combat_tile_t *et = &world->tiles[eid >> VF_TILE_SHIFT];
+                            uint32_t eln = eid & VF_TILE_MASK;
+                            int32_t ecx = (int32_t)floorf(et->pos_x[eln]) >> 4;
+                            int32_t ecz = (int32_t)floorf(et->pos_z[eln]) >> 4;
+                            if (ecx == cx && ecz == cz) candidates[cand_cnt++] = eid;
+                        }
+                        cur = grid->next[cur];
+                    }
+                }
+            }
 
             for (uint32_t c = 0; c < cand_cnt; ++c) {
                 uint32_t tid = candidates[c];

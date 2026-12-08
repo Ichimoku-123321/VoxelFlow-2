@@ -259,6 +259,7 @@ typedef struct vf_buff_timer_node {
 typedef struct vf_timing_wheel {
     int32_t              buckets[VF_WHEEL_SLOTS];
     vf_buff_timer_node_t nodes[VF_MAX_ACTIVE_TIMERS];
+    int32_t              perm_head;
     uint32_t             free_head;
     uint32_t             active_count;
 } vf_timing_wheel_t;
