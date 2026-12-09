@@ -176,8 +176,8 @@ typedef struct vf_bucket_rt_spec {
 typedef struct vf_tool_rt_spec {
     const char *name;
     uint16_t    tex;
-    uint8_t     tool_class;
     uint8_t     harv_bit;
+    uint8_t     is_alloy;
 } vf_tool_rt_spec_t;
 
 typedef struct vf_rs_rt_spec {
@@ -325,12 +325,14 @@ extern float                   g_last_yaw, g_last_pitch;
 
 /* Small shared inline predicates */
 static inline uint8_t get_block_cont_type(uint16_t bid) {
+    bid = VF_CELL_ID(bid);
     if (g_cont_rt_start > 0u && bid >= g_cont_rt_start && bid < g_cont_rt_start + VF_CONT_RT_COUNT) {
         return VF_CONT_RT_SPECS[bid - g_cont_rt_start].cont_type;
     }
     return VF_CONT_INVALID;
 }
 static inline uint8_t get_block_cont_slot_count(uint16_t bid) {
+    bid = VF_CELL_ID(bid);
     if (g_cont_rt_start > 0u && bid >= g_cont_rt_start && bid < g_cont_rt_start + VF_CONT_RT_COUNT) {
         return VF_CONT_RT_SPECS[bid - g_cont_rt_start].slot_count;
     }

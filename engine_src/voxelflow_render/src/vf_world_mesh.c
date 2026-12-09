@@ -1417,7 +1417,61 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
         vf_gl_draw_dynamic(gl, dyn_instances, dyn_cnt, vp, cam, fog, dist_blk);
     }
     if (g_hit_valid) {
-        vf_gl_draw_block_outline(gl, vp, cam, g_hit_x, g_hit_y, g_hit_z);
+        if (vf_vk_is_active()) {
+            float obox[8 * 8];
+            uint32_t ocnt = 0u;
+            uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+            uint16_t hbid  = VF_CELL_ID(hcell);
+            if (is_rs_block(hbid) && !VF_RS_RT_SPECS[hbid - g_rs_rt_start].is_cube &&
+                VF_RS_RT_SPECS[hbid - g_rs_rt_start].rs_kind != VF_RS_KIND_TORCH) {
+                uint8_t rk = VF_RS_RT_SPECS[hbid - g_rs_rt_start].rs_kind;
+                vf_subbox_t rb = { 0, 0, 0, 16, 16, 16 };
+                if (rk == VF_RS_KIND_WIRE)            rb = (vf_subbox_t){ 0, 0, 0, 16, 2, 16 };
+                else if (rk == VF_RS_KIND_PLATE)      rb = (vf_subbox_t){ 1, 0, 1, 15, 2, 15 };
+                else if (rk == VF_RS_KIND_BUTTON)     rb = (vf_subbox_t){ 5, 0, 5, 11, 3, 11 };
+                else if (rk == VF_RS_KIND_REPEATER || rk == VF_RS_KIND_COMPARATOR ||
+                         rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU)
+                                                      rb = (vf_subbox_t){ 0, 0, 0, 16, 3, 16 };
+                else if (rk == VF_RS_KIND_LEVER)      rb = (vf_subbox_t){ 5, 0, 5, 11, 10, 11 };
+                else if (rk == VF_RS_KIND_TRIPWIRE)   rb = (vf_subbox_t){ 5, 1, 5, 11, 8, 11 };
+                else if (rk == VF_RS_KIND_BUS) {
+                    int hu = (vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y + 1, g_hit_z) != VF_RS_NONE);
+                    rb = hu ? (vf_subbox_t){ 2, 0, 2, 14, 16, 14 } : (vf_subbox_t){ 2, 0, 2, 14, 5, 14 };
+                } else if (rk == VF_RS_KIND_DOOR)     rb = (vf_subbox_t){ 0, 0, 0, 16, 32, 16 };
+                obox[0] = (float)g_hit_x + (float)rb.x0 * 0.0625f;
+                obox[1] = (float)g_hit_y + (float)rb.y0 * 0.0625f;
+                obox[2] = (float)g_hit_z + (float)rb.z0 * 0.0625f; obox[3] = 0.0f;
+                obox[4] = (float)(rb.x1 - rb.x0) * 0.0625f;
+                obox[5] = (float)(rb.y1 - rb.y0) * 0.0625f;
+                obox[6] = (float)(rb.z1 - rb.z0) * 0.0625f; obox[7] = 0.0f;
+                ocnt = 1u;
+            } else if (world_has_shape_bit(g_hit_x, g_hit_y, g_hit_z) && hbid < g_block_def_count) {
+                uint8_t sk = g_block_defs[hbid].orient_mode;
+                uint8_t mt = VF_CELL_META(hcell);
+                uint8_t cn = get_shape_conn4(g_hit_x, g_hit_y, g_hit_z, sk);
+                uint8_t cr = (sk == VF_SHAPE_STAIRS) ? get_stair_corner(g_hit_x, g_hit_y, g_hit_z, mt) : 0u;
+                vf_subbox_t sb[5];
+                uint32_t nb = vf_shape_get_boxes(sk, mt, cn, cr, 0, sb);
+                for (uint32_t k = 0u; k < nb && ocnt < 8u; ++k) {
+                    float *dst = obox + (size_t)ocnt * 8u;
+                    dst[0] = (float)g_hit_x + (float)sb[k].x0 * 0.0625f;
+                    dst[1] = (float)g_hit_y + (float)sb[k].y0 * 0.0625f;
+                    dst[2] = (float)g_hit_z + (float)sb[k].z0 * 0.0625f; dst[3] = 0.0f;
+                    dst[4] = (float)(sb[k].x1 - sb[k].x0) * 0.0625f;
+                    dst[5] = (float)(sb[k].y1 - sb[k].y0) * 0.0625f;
+                    dst[6] = (float)(sb[k].z1 - sb[k].z0) * 0.0625f; dst[7] = 0.0f;
+                    ocnt++;
+                }
+            }
+            if (ocnt == 0u) {
+                obox[0] = (float)g_hit_x; obox[1] = (float)g_hit_y; obox[2] = (float)g_hit_z; obox[3] = 0.0f;
+                obox[4] = 1.0f; obox[5] = 1.0f; obox[6] = 1.0f; obox[7] = 0.0f;
+                ocnt = 1u;
+            }
+            vf_vk_draw_outline_boxes(vp, cam, obox, ocnt);
+        } else {
+            vf_gl_draw_block_outline(gl, vp, cam, g_hit_x, g_hit_y, g_hit_z);
+        }
     }
     vf_gl_end_scene_and_present(gl, fb_w, fb_h, g_blur_amount);
     { static int s_d = 0; if (!s_d) { s_d = 1; printf("[VoxelFlow][World] stone_draw finished!\n"); fflush(stdout); } }

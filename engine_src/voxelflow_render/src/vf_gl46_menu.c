@@ -82,9 +82,18 @@ void vf_gl46_set_ui_cfg_path(const char *path) {
     }
 }
 
+static int menu_utf8_len(const char *s) {
+    int n = 0;
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if ((*p & 0xC0u) != 0x80u) n++;
+    }
+    return n;
+}
+
 int vf_gl46_render_main_menu(int fb_w, int fb_h, float mouse_x, float mouse_y, int mouse_down) {
     if (fb_w <= 0 || fb_h <= 0) return 0;
-    ensure_clear_procs();
+    if (!vf_vk_is_active()) ensure_clear_procs();
     if (!g_cfg_loaded) {
         vf_ui_load_theme(g_cfg_path);
         g_cfg_loaded = 1;
@@ -331,6 +340,29 @@ int vf_gl46_render_main_menu(int fb_w, int fb_h, float mouse_x, float mouse_y, i
     return ret;
 }
 
+static uint32_t ui_item_box_mode(const vf_block_def_t *def) {
+    if (!def) return VF_UI_BOX_ICON;
+    if (def->category == VF_CAT_SHAPE) {
+        uint8_t sk = def->orient_mode;
+        if (sk == VF_SHAPE_SLAB)                             return VF_UI_BOX_SLAB3D;
+        if (sk == VF_SHAPE_CARPET || sk == VF_SHAPE_TRAPDOOR) return VF_UI_BOX_PLATE3D;
+        if (sk == VF_SHAPE_STAIRS || sk == VF_SHAPE_FENCE || sk == VF_SHAPE_WALL) return VF_UI_BOX_BLOCK3D;
+        return VF_UI_BOX_ICON;
+    }
+    if (def->category == VF_CAT_REDSTONE) {
+        uint16_t t0 = def->tex_faces[0];
+        if (t0 == 1336u) return VF_UI_BOX_SLAB3D;  /* 8B armored BUS */
+        if (t0 == 1338u || t0 == 1339u || (t0 >= 1344u && t0 <= 1351u) ||
+            t0 == 1305u || t0 == 1306u) return VF_UI_BOX_PLATE3D; /* MUX/REG/ALU/plates/buttons */
+        return ((def->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) ? VF_UI_BOX_ICON : VF_UI_BOX_BLOCK3D;
+    }
+    if (def->category == VF_CAT_CONTAINER) {
+        uint8_t sk = def->orient_mode;
+        if (sk == VF_SHAPE_CHEST || sk == VF_SHAPE_STONECUTTER || sk == VF_SHAPE_BEACON) return VF_UI_BOX_BLOCK3D;
+    }
+    return ((def->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) ? VF_UI_BOX_ICON : VF_UI_BOX_BLOCK3D;
+}
+
 void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, int sections, int gl_ok, int sel_slot) {
     if (fb_w <= 0 || fb_h <= 0) return;
     vf_ui_theme_t *th = vf_ui_get_theme();
@@ -355,9 +387,11 @@ void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
     vf_ui_text(VF_UI_LAYER_HUD, 26.0f, 24.0f, 2.8f * sc, brd_c, l1);
     vf_ui_text(VF_UI_LAYER_HUD, 26.0f, 24.0f + 34.0f * sc, 2.8f * sc, tx_c, l2);
 
-    /* Contrast-adaptive Crosshair via Scene FBO */
-    const vf_gl_state_t *gl = vf_world_get_gl_state();
-    vf_ui_set_scene_tex((gl && gl->initialized) ? gl->scene_color_tex : 0u);
+    /* Contrast-adaptive Crosshair via Scene FBO (GL fallback only) */
+    if (!vf_vk_is_active()) {
+        const vf_gl_state_t *gl = vf_world_get_gl_state();
+        vf_ui_set_scene_tex((gl && gl->initialized) ? gl->scene_color_tex : 0u);
+    }
     float cx = fw * 0.5f, cy = fh * 0.5f, cr = th->crosshair_px;
     vf_ui_rect_ex(VF_UI_LAYER_HUD, cx - cr, cy - 1.5f, cr * 2.0f, 3.0f, ch_c, 0u, 0.0f, 0.0f, VF_UI_BOX_CROSSHAIR);
     vf_ui_rect_ex(VF_UI_LAYER_HUD, cx - 1.5f, cy - cr, 3.0f, cr * 2.0f, ch_c, 0u, 0.0f, 0.0f, VF_UI_BOX_CROSSHAIR);
@@ -390,15 +424,8 @@ void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
         (void)item_cols;
         if (s.count > 0 && s.item_id > 0 && (int)s.item_id < vf_stone_get_block_count()) {
             const vf_block_def_t *def = vf_stone_get_block_def(s.item_id);
-            int is_rs_3d_mini = (def->category == VF_CAT_REDSTONE &&
-                                 (def->tex_faces[0] == 1305u || def->tex_faces[0] == 1306u));
-            int use_2d_icon = ((def->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) &&
-                              !is_rs_3d_mini &&
-                              !(def->category == VF_CAT_CONTAINER &&
-                                (def->orient_mode == VF_SHAPE_CHEST ||
-                                 def->orient_mode == VF_SHAPE_STONECUTTER ||
-                                 def->orient_mode == VF_SHAPE_BEACON));
-            if (use_2d_icon) {
+            uint32_t bmode = ui_item_box_mode(def);
+            if (bmode == VF_UI_BOX_ICON) {
                 float pad = sq * 0.16f;
                 uint16_t icon_tex = (def->category == VF_CAT_CONTAINER && def->orient_mode == VF_SHAPE_HOPPER)
                                   ? 1197u : vf_stone_get_tool_tex(s.item_id, s.flags);
@@ -408,7 +435,7 @@ void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
                 float pad = sq * 0.10f;
                 vf_ui_rect_ex(VF_UI_LAYER_HUD, sx + pad, hy + pad, sq - pad * 2.0f, sq - pad * 2.0f,
                               vf_ui_rgba(255, 255, 255, 255), (uint32_t)def->tex_faces[2],
-                              (float)def->tex_faces[4], (float)def->tex_faces[0], VF_UI_BOX_BLOCK3D);
+                              (float)def->tex_faces[4], (float)def->tex_faces[0], bmode);
             }
             if (s.count > 1) {
                 char cbuf[8];
@@ -439,7 +466,7 @@ void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
         if (tlbl[0]) {
             char label[128];
             snprintf(label, sizeof(label), "%s  ([ / ])", tlbl);
-            float tw = (float)strlen(label) * 6.0f * 1.5f * sc;
+            float tw = (float)menu_utf8_len(label) * 6.0f * 1.5f * sc;
             vf_ui_text(VF_UI_LAYER_HUD, cx - tw * 0.5f, hy - 22.0f * sc, 1.5f * sc, tx_c, label);
         }
     }
@@ -447,7 +474,7 @@ void vf_gl46_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
     {
         char rs_hud[160];
         if (vf_stone_get_look_rs_hud(rs_hud, (int)sizeof(rs_hud))) {
-            float rw = (float)strlen(rs_hud) * 6.0f * 1.45f * sc;
+            float rw = (float)menu_utf8_len(rs_hud) * 6.0f * 1.45f * sc;
             float rx = cx - rw * 0.5f;
             float ry = hy - 48.0f * sc;
             vf_ui_rect(VF_UI_LAYER_HUD, rx - 10.0f * sc, ry - 4.0f * sc, rw + 20.0f * sc, 22.0f * sc,
@@ -540,15 +567,8 @@ static void draw_inv_item_icon(vf_ui_layer_t layer, float x, float y, float sq, 
     if (s.count == 0 || s.item_id == 0 || (int)s.item_id >= vf_stone_get_block_count()) return;
     (void)item_cols;
     const vf_block_def_t *def = vf_stone_get_block_def(s.item_id);
-    int is_rs_3d_mini = (def->category == VF_CAT_REDSTONE &&
-                         (def->tex_faces[0] == 1305u || def->tex_faces[0] == 1306u));
-    int use_2d_icon = ((def->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) &&
-                      !is_rs_3d_mini &&
-                      !(def->category == VF_CAT_CONTAINER &&
-                        (def->orient_mode == VF_SHAPE_CHEST ||
-                         def->orient_mode == VF_SHAPE_STONECUTTER ||
-                         def->orient_mode == VF_SHAPE_BEACON));
-    if (use_2d_icon) {
+    uint32_t bmode = ui_item_box_mode(def);
+    if (bmode == VF_UI_BOX_ICON) {
         float pad = sq * 0.14f;
         uint16_t icon_tex = (def->category == VF_CAT_CONTAINER && def->orient_mode == VF_SHAPE_HOPPER)
                           ? 1197u : vf_stone_get_tool_tex(s.item_id, s.flags);
@@ -558,7 +578,7 @@ static void draw_inv_item_icon(vf_ui_layer_t layer, float x, float y, float sq, 
         float pad = sq * 0.10f;
         vf_ui_rect_ex(layer, x + pad, y + pad, sq - pad * 2.0f, sq - pad * 2.0f,
                       vf_ui_rgba(255, 255, 255, 255), (uint32_t)def->tex_faces[2],
-                      (float)def->tex_faces[4], (float)def->tex_faces[0], VF_UI_BOX_BLOCK3D);
+                      (float)def->tex_faces[4], (float)def->tex_faces[0], bmode);
     }
     if (s.count > 1) {
         char cbuf[8];
@@ -631,7 +651,8 @@ void vf_gl46_draw_inventory(int fb_w, int fb_h, float mouse_x, float mouse_y,
             uint32_t tx_c  = vf_ui_rgba(242, 244, 248, 255);
             #define BB_HIT(R) ((mouse_x) >= (R).x && (mouse_x) <= (R).x + (R).w && (mouse_y) >= (R).y && (mouse_y) <= (R).y + (R).h)
 
-            float pw = 660.0f, ph = 520.0f;
+            static const char PORT_CH[8] = { 'N','S','E','W','U','D','?','?' };
+            float pw = 708.0f, ph = 520.0f;
             vf_rect_t win = vf_ui_rect_center(pw, ph);
             vf_ui_rect(VF_UI_LAYER_MENU, 0.0f, 0.0f, (float)fb_w, (float)fb_h,
                        vf_ui_rgba(0, 0, 0, 155), 0u, 0.0f, 0.0f);
@@ -675,65 +696,100 @@ void vf_gl46_draw_inventory(int fb_w, int fb_h, float mouse_x, float mouse_y,
 
             /* 5 Presets row */
             for (int pi = 0; pi < 5; ++pi) {
-                vf_rect_t pr = { win.x + 16.0f + (float)pi * 126.0f, win.y + 130.0f, 120.0f, 26.0f };
+                vf_rect_t pr = { win.x + 16.0f + (float)pi * 136.0f, win.y + 130.0f, 130.0f, 26.0f };
                 int hov = BB_HIT(pr);
                 vf_ui_rect(VF_UI_LAYER_MENU, pr.x, pr.y, pr.w, pr.h, hov ? acc_c : sl_c, brd_c, 3.0f, 1.0f);
                 vf_ui_text(VF_UI_LAYER_MENU, pr.x + 8.0f, pr.y + 6.0f, 1.25f, tx_c, PRESET_NAMES[pi]);
                 if (lmb_edge && hov) vf_stone_drum_ui_action(od, 3, pi, 0);
             }
 
-            /* 10 visible Punch-Card rows + 16-bit binary punch holes */
+            /* 10 visible Punch-Card rows + decoded ISA + 4|3|3|6 grouped punch holes */
             for (int r = 0; r < 10; ++r) {
                 int row = s_bb_scroll + r;
                 if (row >= 64) break;
-                uint16_t ins = code[row];
-                uint8_t op = (uint8_t)(ins >> 12u);
-                uint8_t rd = (uint8_t)((ins >> 9u) & 7u);
-                uint8_t lo = (uint8_t)(ins & 0xFFu);
+                uint16_t ins  = code[row];
+                uint8_t  op   = (uint8_t)(ins >> 12u);
+                uint8_t  rd   = (uint8_t)((ins >> 9u) & 7u);
+                uint8_t  ra   = (uint8_t)((ins >> 6u) & 7u);
+                uint8_t  imm  = (uint8_t)((ins >> 5u) & 1u);
+                uint8_t  v5   = (uint8_t)(ins & 31u);
+                uint8_t  a6   = (uint8_t)(ins & 63u);
+                uint8_t  lo   = (uint8_t)(ins & 0xFFu);
+                uint8_t  wmod = (uint8_t)((ins >> 11u) & 1u);
                 float ry = win.y + 166.0f + (float)r * 32.0f;
                 int is_pc = (row == (int)pc);
                 vf_ui_rect(VF_UI_LAYER_MENU, win.x + 16.0f, ry, win.w - 32.0f, 28.0f,
                            is_pc ? vf_ui_rgba(72, 42, 32, 235) : vf_ui_rgba(28, 30, 36, 220),
                            is_pc ? acc_c : brd_c, 2.0f, 1.0f);
 
-                char rbuf[16];
+                char rbuf[24];
                 snprintf(rbuf, sizeof(rbuf), "%02d:", row);
-                vf_ui_text(VF_UI_LAYER_MENU, win.x + 22.0f, ry + 7.0f, 1.3f, tx_c, rbuf);
+                vf_ui_text(VF_UI_LAYER_MENU, win.x + 20.0f, ry + 7.0f, 1.25f, tx_c, rbuf);
 
                 /* OP button */
-                vf_rect_t rop = { win.x + 56.0f, ry + 3.0f, 58.0f, 22.0f };
+                const char *op_txt = (op == 15u && wmod) ? "WFE" : OP_NAMES[op];
+                vf_rect_t rop = { win.x + 50.0f, ry + 3.0f, 52.0f, 22.0f };
                 int hop = BB_HIT(rop);
                 vf_ui_rect(VF_UI_LAYER_MENU, rop.x, rop.y, rop.w, rop.h, hop ? acc_c : sl_c, brd_c, 2.0f, 1.0f);
-                vf_ui_text(VF_UI_LAYER_MENU, rop.x + 10.0f, rop.y + 4.0f, 1.3f, tx_c, OP_NAMES[op]);
+                vf_ui_text(VF_UI_LAYER_MENU, rop.x + 8.0f, rop.y + 5.0f, 1.25f, tx_c, op_txt);
                 if (lmb_edge && hop) vf_stone_drum_ui_action(od, 6, row, 0);
 
-                /* RD/Port button */
-                vf_rect_t rrd = { win.x + 120.0f, ry + 3.0f, 48.0f, 22.0f };
+                /* RD / Port / Wait-Mode button */
+                vf_rect_t rrd = { win.x + 106.0f, ry + 3.0f, 48.0f, 22.0f };
                 int hrd = BB_HIT(rrd);
                 vf_ui_rect(VF_UI_LAYER_MENU, rrd.x, rrd.y, rrd.w, rrd.h, hrd ? acc_c : sl_c, brd_c, 2.0f, 1.0f);
-                snprintf(rbuf, sizeof(rbuf), "R%u", (unsigned)rd);
-                vf_ui_text(VF_UI_LAYER_MENU, rrd.x + 10.0f, rrd.y + 4.0f, 1.3f, tx_c, rbuf);
+                if (op == 0u || op == 11u)      snprintf(rbuf, sizeof(rbuf), "---");
+                else if (op == 3u)              snprintf(rbuf, sizeof(rbuf), "P:%c", PORT_CH[rd]);
+                else if (op == 15u)             snprintf(rbuf, sizeof(rbuf), "%s", wmod ? "EVT" : "TKS");
+                else                            snprintf(rbuf, sizeof(rbuf), "R%u", (unsigned)rd);
+                vf_ui_text(VF_UI_LAYER_MENU, rrd.x + 8.0f, rrd.y + 5.0f, 1.25f, tx_c, rbuf);
                 if (lmb_edge && hrd) vf_stone_drum_ui_action(od, 7, row, 0);
 
-                /* IMM/ARG - / value / + */
-                vf_rect_t rm = { win.x + 174.0f, ry + 3.0f, 24.0f, 22.0f };
-                vf_rect_t rp = { win.x + 250.0f, ry + 3.0f, 24.0f, 22.0f };
+                /* Decoded operand - / arg / + */
+                vf_rect_t rm = { win.x + 158.0f, ry + 3.0f, 22.0f, 22.0f };
+                vf_rect_t rp = { win.x + 286.0f, ry + 3.0f, 22.0f, 22.0f };
                 int hm = BB_HIT(rm);
                 int hp = BB_HIT(rp);
                 vf_ui_rect(VF_UI_LAYER_MENU, rm.x, rm.y, rm.w, rm.h, hm ? acc_c : sl_c, brd_c, 2.0f, 1.0f);
-                vf_ui_text(VF_UI_LAYER_MENU, rm.x + 7.0f, rm.y + 4.0f, 1.3f, tx_c, "-");
-                snprintf(rbuf, sizeof(rbuf), "#%03u", (unsigned)lo);
-                vf_ui_text(VF_UI_LAYER_MENU, win.x + 202.0f, ry + 7.0f, 1.3f, tx_c, rbuf);
+                vf_ui_text(VF_UI_LAYER_MENU, rm.x + 6.0f, rm.y + 5.0f, 1.25f, tx_c, "-");
+
+                if (op == 0u) {
+                    snprintf(rbuf, sizeof(rbuf), "---");
+                } else if (op == 1u) {
+                    snprintf(rbuf, sizeof(rbuf), "#%03u", (unsigned)lo);
+                } else if (op == 2u) {
+                    snprintf(rbuf, sizeof(rbuf), "P:%c", PORT_CH[ins & 7u]);
+                } else if (op == 3u) {
+                    if (imm) snprintf(rbuf, sizeof(rbuf), "#%02u", (unsigned)v5);
+                    else     snprintf(rbuf, sizeof(rbuf), "R%u", (unsigned)ra);
+                } else if (op >= 4u && op <= 10u) {
+                    if (imm) snprintf(rbuf, sizeof(rbuf), "R%u,#%02u", (unsigned)ra, (unsigned)v5);
+                    else     snprintf(rbuf, sizeof(rbuf), "R%u,R%u", (unsigned)ra, (unsigned)(v5 & 7u));
+                } else if (op >= 11u && op <= 13u) {
+                    snprintf(rbuf, sizeof(rbuf), "@%02u", (unsigned)a6);
+                } else if (op == 14u) {
+                    snprintf(rbuf, sizeof(rbuf), "R%u,@%02u", (unsigned)ra, (unsigned)a6);
+                } else if (wmod == 0u) {
+                    snprintf(rbuf, sizeof(rbuf), "%03uT", (unsigned)(lo ? lo : 1u));
+                } else {
+                    char mstr[8]; int mn = 0;
+                    for (int pb = 0; pb < 6; ++pb) if ((lo >> pb) & 1u) mstr[mn++] = PORT_CH[pb];
+                    mstr[mn] = '\0';
+                    snprintf(rbuf, sizeof(rbuf), "M:%s", mn ? mstr : "-");
+                }
+                vf_ui_text(VF_UI_LAYER_MENU, win.x + 185.0f, ry + 7.0f, 1.25f, tx_c, rbuf);
                 vf_ui_rect(VF_UI_LAYER_MENU, rp.x, rp.y, rp.w, rp.h, hp ? acc_c : sl_c, brd_c, 2.0f, 1.0f);
-                vf_ui_text(VF_UI_LAYER_MENU, rp.x + 7.0f, rp.y + 4.0f, 1.3f, tx_c, "+");
+                vf_ui_text(VF_UI_LAYER_MENU, rp.x + 6.0f, rp.y + 5.0f, 1.25f, tx_c, "+");
                 if (hm && (lmb_edge || rmb_edge)) vf_stone_drum_ui_action(od, 8, row, rmb_edge ? -16 : -1);
                 if (hp && (lmb_edge || rmb_edge)) vf_stone_drum_ui_action(od, 8, row, rmb_edge ? 16 : 1);
 
-                /* 16-bit visual punch-card holes */
-                float hx0 = win.x + 292.0f;
+                /* 16-bit visual punch-card holes grouped by ISA fields [4 | 3 | 3 | 6] */
+                float hx0 = win.x + 318.0f;
                 for (int bit = 15; bit >= 0; --bit) {
+                    int idx = 15 - bit;
+                    float gap = (idx >= 4 ? 5.0f : 0.0f) + (idx >= 7 ? 5.0f : 0.0f) + (idx >= 10 ? 5.0f : 0.0f);
                     int set = (ins >> bit) & 1u;
-                    float bx = hx0 + (float)(15 - bit) * 21.0f;
+                    float bx = hx0 + (float)idx * 21.0f + gap;
                     vf_ui_rect(VF_UI_LAYER_MENU, bx, ry + 7.0f, 14.0f, 14.0f,
                                set ? vf_ui_rgba(245, 195, 70, 255) : vf_ui_rgba(45, 48, 56, 255),
                                brd_c, 2.0f, 1.0f);

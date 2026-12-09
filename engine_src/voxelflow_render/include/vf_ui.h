@@ -111,6 +111,8 @@ enum {
     VF_UI_BOX_TILED_BG  = 6u,
     VF_UI_BOX_ICON      = 7u,
     VF_UI_BOX_BLOCK3D   = 9u,
+    VF_UI_BOX_SLAB3D    = 10u,
+    VF_UI_BOX_PLATE3D   = 11u,
     VF_UI_BOX_CROSSHAIR = 8u
 };
 

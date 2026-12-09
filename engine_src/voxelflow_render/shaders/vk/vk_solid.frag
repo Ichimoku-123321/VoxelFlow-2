@@ -28,7 +28,7 @@ void main() {
     float rough = clamp(v_Mat.x, 0.08, 0.98);
     float prof  = floor(v_Mat.y + 0.5);
     /* Selective emissive on torches/lanterns/candles/campfires: flame/glass glows bright, wood/iron frame stays natural */
-    if ((prof >= 2.5) && (v_TexLayer >= 1248u && v_TexLayer <= 1254u)) {
+    if ((prof >= 2.5) && ((v_TexLayer >= 1248u && v_TexLayer <= 1254u) || v_TexLayer == 1299u)) {
         float luma = dot(albedo.rgb, vec3(0.299, 0.587, 0.114));
         if (luma < 0.36) prof = 2.0; /* Soft-lit wood stick / iron cage instead of neon */
     }

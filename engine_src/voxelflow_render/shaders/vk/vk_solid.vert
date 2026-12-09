@@ -45,7 +45,7 @@ float get_tex_light_profile(uint tex, float base_metal) {
         tex == 1255u || tex == 1256u || (tex >= 1257u && tex <= 1262u)) return 4.0;
     /* Soft emissive: lit furnaces(1154,1158,1162), redstone_torch(1250), candle(1253), campfire_log_lit(1254) */
     if (tex == 1154u || tex == 1158u || tex == 1162u ||
-        tex == 1250u || tex == 1253u || tex == 1254u) return 3.0;
+        tex == 1250u || tex == 1253u || tex == 1254u || tex == 1299u) return 3.0;
     /* Soft wrap-diffuse + ambient lift: chests/latches/interiors (1141..1146, 1179..1180, 1198..1199) & leaves (1241..1243) */
     if ((tex >= 1141u && tex <= 1146u) || tex == 1179u || tex == 1180u ||
         tex == 1198u || tex == 1199u || (tex >= 1241u && tex <= 1243u)) return 2.0;
@@ -108,7 +108,7 @@ void main() {
         /* 6/20 LIGHT: Exact UV crop for wall/floor torches, lanterns & stacked candles */
         float q_u = (nrm < 2u) ? qoff.x : ((nrm < 4u) ? qoff.z : qoff.x);
         float q_v = (nrm < 4u) ? qoff.y : qoff.z;
-        if (v_TexLayer >= 1248u && v_TexLayer <= 1250u) {
+        if ((v_TexLayer >= 1248u && v_TexLayer <= 1250u) || v_TexLayer == 1298u || v_TexLayer == 1299u) {
             if (nrm < 4u) v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(1.0, 6.0/16.0, q_v));
             else          v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(6.0/16.0, 8.0/16.0, q_v));
         } else if (v_TexLayer == 1251u || v_TexLayer == 1252u) {

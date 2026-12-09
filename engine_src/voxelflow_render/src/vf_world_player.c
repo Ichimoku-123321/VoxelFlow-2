@@ -94,7 +94,8 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
                     hit_door_top = 1;
                 }
             }
-            if (step > 0 && is_rs_block(rbid) && !VF_RS_RT_SPECS[rbid - g_rs_rt_start].is_cube) {
+            if (step > 0 && is_rs_block(rbid) && !VF_RS_RT_SPECS[rbid - g_rs_rt_start].is_cube &&
+                VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind != VF_RS_KIND_TORCH) {
                 uint8_t rk = VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind;
                 vf_subbox_t rbox = { 0, 0, 0, 16, 16, 16 };
                 if (rk == VF_RS_KIND_WIRE)            rbox = (vf_subbox_t){ 0, 0, 0, 16, 2, 16 };
@@ -108,7 +109,7 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
                 else if (rk == VF_RS_KIND_BUS) {
                     int has_up = (vf_rs_find(&g_rs, 0u, bx, by + 1, bz) != VF_RS_NONE);
                     rbox = has_up ? (vf_subbox_t){ 2, 0, 2, 14, 16, 14 }
-                                  : (vf_subbox_t){ 2, 0, 2, 14, 7, 14 };
+                                  : (vf_subbox_t){ 2, 0, 2, 14, 5, 14 };
                 }
                 else if (rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU)
                                                       rbox = (vf_subbox_t){ 0, 0, 0, 16, 3, 16 };
@@ -238,36 +239,40 @@ void vf_stone_inv_clear_cursor(void) {
 
 void vf_stone_inv_creative_click(uint16_t item_id, int shift_down, int rmb_click) {
     if (item_id == VF_ST_AIR || item_id >= g_block_def_count) return;
+    uint8_t ccap = (is_aux_flagged_item(item_id) || is_tool_item(item_id) || is_single_stack_bucket(item_id))
+                 ? 1u : (uint8_t)(1u << get_item_stack_shift(item_id));
     if (shift_down) {
-        for (int i = 0; i < 36; ++i) {
-            if (g_inv[i].item_id == item_id && g_inv[i].count < 64u) {
-                g_inv[i].count = 64u;
-                g_dirty_disk = 1;
-                return;
+        if (ccap > 1u) {
+            for (int i = 0; i < 36; ++i) {
+                if (g_inv[i].item_id == item_id && g_inv[i].flags == 0u && g_inv[i].count < ccap) {
+                    g_inv[i].count = ccap;
+                    g_dirty_disk = 1;
+                    return;
+                }
             }
         }
         for (int i = 0; i < 36; ++i) {
             if (g_inv[i].count == 0u) {
                 g_inv[i].item_id = item_id;
-                g_inv[i].count   = 64u;
+                g_inv[i].count   = ccap;
+                g_inv[i].flags   = 0u;
                 g_dirty_disk = 1;
                 return;
             }
         }
         return;
     }
-    uint8_t ccap = (is_shulker_block(item_id) || is_tool_item(item_id) || is_punch_card_item(item_id)) ? 1u : 64u;
     if (g_inv_cursor.count == 0u) {
         g_inv_cursor.item_id = item_id;
         g_inv_cursor.count   = rmb_click ? 1u : ccap;
         g_inv_cursor.flags   = 0u;
-        } else if (g_inv_cursor.item_id == item_id) {
-        uint16_t next = (uint16_t)(g_inv_cursor.count + (rmb_click ? 1u : 64u));
-        g_inv_cursor.count = (next > 64u) ? 64u : next;
+    } else if (g_inv_cursor.item_id == item_id && g_inv_cursor.flags == 0u && ccap > 1u) {
+        uint16_t next = (uint16_t)(g_inv_cursor.count + (rmb_click ? 1u : ccap));
+        g_inv_cursor.count = (uint8_t)((next > ccap) ? ccap : next);
     } else {
-        g_inv_cursor.item_id = 0u;
-        g_inv_cursor.count   = 0u;
-        }
+        free_slot_aux(g_inv_cursor.item_id, g_inv_cursor.flags);
+        g_inv_cursor = (vf_inv_slot_t){ 0u, 0u, 0u };
+    }
     g_dirty_disk = 1;
 }
 
@@ -484,33 +489,42 @@ void vf_stone_inv_click(int slot_idx, int right_click) {
     if (slot_idx < 0 || slot_idx >= 36) return;
     g_dirty_disk = 1;
     vf_inv_slot_t *s = &g_inv[slot_idx];
+    uint8_t cap = (g_inv_cursor.count > 0u)
+                ? ((is_aux_flagged_item(g_inv_cursor.item_id) || g_inv_cursor.flags != 0u || is_single_stack_bucket(g_inv_cursor.item_id))
+                   ? 1u : (uint8_t)(1u << get_item_stack_shift(g_inv_cursor.item_id)))
+                : 64u;
     if (!right_click) {
-        if (g_inv_cursor.count == 0) {
-            if (s->count > 0) { g_inv_cursor = *s; *s = (vf_inv_slot_t){0,0,0}; }
-        } else if (s->count == 0) {
+        if (g_inv_cursor.count == 0u) {
+            if (s->count > 0u) { g_inv_cursor = *s; *s = (vf_inv_slot_t){0,0,0}; }
+        } else if (s->count == 0u) {
             *s = g_inv_cursor; g_inv_cursor = (vf_inv_slot_t){0,0,0};
-        } else if (s->item_id == g_inv_cursor.item_id) {
-            uint8_t space = (uint8_t)(64 - s->count);
+        } else if (s->item_id == g_inv_cursor.item_id && s->flags == g_inv_cursor.flags && cap > 1u && s->count < cap) {
+            uint8_t space = (uint8_t)(cap - s->count);
             uint8_t move = (g_inv_cursor.count < space) ? g_inv_cursor.count : space;
             s->count += move;
             g_inv_cursor.count -= move;
-            if (g_inv_cursor.count == 0) g_inv_cursor.item_id = 0;
+            if (g_inv_cursor.count == 0u) g_inv_cursor = (vf_inv_slot_t){0,0,0};
         } else {
             vf_inv_slot_t tmp = *s; *s = g_inv_cursor; g_inv_cursor = tmp;
         }
     } else {
-        if (g_inv_cursor.count == 0) {
-            if (s->count > 0) {
-                uint8_t half = (uint8_t)((s->count + 1) / 2);
-                g_inv_cursor = (vf_inv_slot_t){ s->item_id, half, 0 };
+        if (g_inv_cursor.count == 0u) {
+            if (s->count > 0u) {
+                uint8_t half = (uint8_t)((s->count + 1u) >> 1u);
+                g_inv_cursor = (vf_inv_slot_t){ s->item_id, half, s->flags };
                 s->count -= half;
-                if (s->count == 0) s->item_id = 0;
+                if (s->count == 0u) *s = (vf_inv_slot_t){0,0,0};
             }
-        } else if (s->count == 0 || (s->item_id == g_inv_cursor.item_id && s->count < 64)) {
+        } else if (s->count == 0u) {
             s->item_id = g_inv_cursor.item_id;
+            s->count   = 1u;
+            s->flags   = g_inv_cursor.flags;
+            g_inv_cursor.count--;
+            if (g_inv_cursor.count == 0u) g_inv_cursor = (vf_inv_slot_t){0,0,0};
+        } else if (s->item_id == g_inv_cursor.item_id && s->flags == g_inv_cursor.flags && cap > 1u && s->count < cap) {
             s->count++;
             g_inv_cursor.count--;
-            if (g_inv_cursor.count == 0) g_inv_cursor.item_id = 0;
+            if (g_inv_cursor.count == 0u) g_inv_cursor = (vf_inv_slot_t){0,0,0};
         }
     }
 }

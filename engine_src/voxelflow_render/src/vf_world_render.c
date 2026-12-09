@@ -1,5 +1,6 @@
 #include "vf_world_render.h"
 #include "vf_gl46.h"
+#include "vf_vk_backend.h"
 #include "vf_render.h"
 #include <math.h>
 #include <stdlib.h>
@@ -82,7 +83,9 @@ int vf_world_gl_init(uint32_t tex_size, uint32_t tex_layers) {
 }
 
 int vf_world_gl_upload_sprite_bc1(uint32_t layer, const uint8_t *rgba, uint32_t w, uint32_t h) {
-    if (!g_wgl.initialized || !rgba) return -1;
+    if (!rgba) return -1;
+    if (vf_vk_is_active()) return vf_vk_upload_sprite_rgba(layer, rgba, w, h);
+    if (!g_wgl.initialized) return -1;
     return vf_gl_upload_sprite_bc1(&g_wgl, layer, rgba, w, h);
 }
 

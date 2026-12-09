@@ -175,7 +175,11 @@ void vf_stone_save(void) {
     /* Sentinel: END! */
     vf_tlv_write_chunk(f, VF_TAG_END, NULL, 0u);
 
-    fclose(f);
+    int write_err = ferror(f);
+    if (fclose(f) != 0 || write_err) {
+        remove(tmp_path);
+        return;
+    }
     rename(tmp_path, g_save_path);
     g_dirty_disk = 0;
     printf("[VoxelFlow][Save] Saved VFS3 TLV (%u secs, %u conts, %u shulkers, %u rs, babb=%u) -> %s\n",
@@ -304,17 +308,20 @@ void load_world_file(void) {
                             nid = vf_rs_set_node(&g_rs, 0u, rec.wx, rec.wy, rec.wz, rec.kind, rec.facing, rec.param);
                         }
                         if (nid != VF_RS_NONE) {
-                            g_rs.kind[nid]       = rec.kind;
-                            g_rs.facing[nid]     = rec.facing;
-                            g_rs.param[nid]      = rec.param;
-                            g_rs.state[nid]      = rec.state;
-                            g_rs.prev_state[nid] = rec.state;
-                            g_rs.conn_mask[nid]  = rec.conn_mask;
-                            g_rs.mirror[nid]     = rec.mirror;
-                            g_rs.prev_clk[nid]   = rec.prev_clk;
-                            g_rs.drum_id[nid]    = rec.drum_id;
+                            g_rs.kind[nid]         = rec.kind;
+                            g_rs.facing[nid]       = rec.facing;
+                            g_rs.param[nid]        = rec.param;
+                            g_rs.state[nid]        = rec.state;
+                            g_rs.prev_state[nid]   = rec.state;
+                            g_rs.net_val[nid]      = rec.state;
+                            g_rs.pending_val[nid]  = rec.state;
+                            g_rs.visual_power[nid] = rec.state;
+                            g_rs.conn_mask[nid]    = rec.conn_mask;
+                            g_rs.mirror[nid]       = rec.mirror;
+                            g_rs.prev_clk[nid]     = rec.prev_clk;
+                            g_rs.drum_id[nid]      = rec.drum_id;
                             if (rec.kind == VF_RS_KIND_LEVER) {
-                                g_rs.ext_input[nid] = rec.param ? 15u : 0u;
+                                g_rs.ext_input[nid] = rec.state ? 15u : 0u;
                             }
                         }
                     }
@@ -329,6 +336,11 @@ void load_world_file(void) {
             /* Forward-compatible seek: cleanly skips any unknown future chunk or trailing bytes */
             fseek(f, next_pos, SEEK_SET);
         }
+        /* Flush any phantom observer pulses queued during block-by-block SECS load */
+        for (uint32_t s = 0u; s < VF_RS_WHEEL_SLOTS; ++s) g_rs.wheel_head[s] = -1;
+        for (uint32_t e = 0u; e + 1u < VF_RS_MAX_EVENTS; ++e) g_rs.events[e].next = (int16_t)(e + 1u);
+        g_rs.events[VF_RS_MAX_EVENTS - 1u].next = -1;
+        g_rs.ev_free_head = 0;
         /* Post-load sync: relink Babbage drums to restored Redstone node IDs & latched outputs */
         if (has_babb) {
             for (uint32_t d = 0u; d < VF_BB_MAX_DRUMS; ++d) {
@@ -339,7 +351,16 @@ void load_world_file(void) {
             if (has_rdst) {
                 for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
                     if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_DRUM && g_rs.drum_id[i] < VF_BB_MAX_DRUMS) {
-                        g_bb_drums.node_id[g_rs.drum_id[i]] = (uint16_t)i;
+                        uint8_t d = g_rs.drum_id[i];
+                        g_bb_drums.node_id[d] = (uint16_t)i;
+                        uint8_t best_out = 0u;
+                        for (int p = 0; p < 6; ++p) {
+                            if (g_bb_drums.out_port[d][p] > best_out) best_out = g_bb_drums.out_port[d][p];
+                        }
+                        g_rs.net_val[i]      = best_out;
+                        g_rs.pending_val[i]  = best_out;
+                        g_rs.state[i]        = best_out;
+                        g_rs.visual_power[i] = best_out;
                     }
                 }
             }

@@ -989,8 +989,7 @@ void set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk) {
         uint32_t fidx = (ly << 8u) | (lz << 4u) | lx;
         uint8_t cur_f = g_secs[s].fluid_lvl[fidx];
         if (cur_f != 0u && !(is_waterloggable_block(VF_CELL_ID(blk)) && VF_FLUID_TYPE(cur_f) == VF_FLUID_WATER)) {
-            g_secs[s].fluid_lvl[fidx] = 0u;
-            wake_fluid_neighbors6(wx, wy, wz, 0);
+            set_fluid_world(wx, wy, wz, 0u, 0);
         }
     }
     if (blk == VF_ST_AIR) {

@@ -36,8 +36,8 @@ vec3 hsv2rgb(vec3 c) {
 void main() {
     if (v_ClipId > 0u && v_ClipId < 64u) {
         vec4 cr = u_Clips[v_ClipId];
-        vec2 sc = gl_FragCoord.xy;
-        if (sc.x < cr.x || sc.x > cr.x + cr.z || sc.y < cr.y || sc.y > cr.y + cr.w) {
+        vec2 sc = vec2(gl_FragCoord.x, pc.u_FbSize.y - gl_FragCoord.y);
+        if (sc.x < cr.x || sc.x > cr.z || sc.y < cr.y || sc.y > cr.w) {
             discard;
         }
     }
@@ -101,14 +101,16 @@ void main() {
         return;
     }
 
-    if (v_Flags == 9u) {
-        /* True 3D isometric Minecraft block (Top +Y, Left +Z, Right +X) in a single UI quad */
+    if (v_Flags >= 9u && v_Flags <= 11u) {
+        /* 3D isometric Minecraft block (9=full cube, 10=half slab, 11=thin plate) in 1 UI quad */
+        float h_frac  = (v_Flags == 9u) ? 1.0 : ((v_Flags == 10u) ? 0.5 : 0.25);
+        float y_shift = 1.0 - h_frac;
         vec2 p = (v_LocalPx / max(v_SizePx, vec2(1.0))) * 2.0 - 1.0;
         const float s  = 0.90;
         const float hx = s * 0.8660254;
         const float hy = s * 0.50;
         float x = p.x / hx;
-        float y = p.y / hy;
+        float y = p.y / hy - y_shift;
 
         float tex_top   = v_Radius;
         float tex_left  = v_BorderPx;
@@ -127,16 +129,16 @@ void main() {
         } else if (x <= 0.0) {
             float lu = x + 1.0;
             float lv = 0.5 * (y - x);
-            if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= 1.0) {
-                uv = vec2(lu, lv);
+            if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= h_frac) {
+                uv = vec2(lu, lv + y_shift);
                 layer = tex_left;
                 shade = 0.80;
             }
         } else {
             float ru = x;
             float rv = 0.5 * (y + x);
-            if (ru >= 0.0 && ru <= 1.0 && rv >= 0.0 && rv <= 1.0) {
-                uv = vec2(ru, rv);
+            if (ru >= 0.0 && ru <= 1.0 && rv >= 0.0 && rv <= h_frac) {
+                uv = vec2(ru, rv + y_shift);
                 layer = tex_right;
                 shade = 0.60;
             }

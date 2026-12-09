@@ -49,6 +49,8 @@ void vf_vk_draw_flora(const void *flora_insts, uint32_t flora_count,
                       const float vp[16], const float cam_pos[3],
                       const float fog_color[3], float fog_end);
 void vf_vk_draw_outline(const float vp[16], const float cam_pos[3], int32_t hx, int32_t hy, int32_t hz);
+void vf_vk_draw_outline_boxes(const float vp[16], const float cam_pos[3],
+                              const float *boxes_min_size_8f, uint32_t box_count);
 void vf_vk_end_world_frame(void);
 
 #ifdef __cplusplus

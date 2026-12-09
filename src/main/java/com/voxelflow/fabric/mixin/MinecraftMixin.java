@@ -54,6 +54,8 @@ public abstract class MinecraftMixin {
     @Unique private boolean voxelflow$menuWaitRelease = false;
     @Unique private boolean voxelflow$devOpen = false;
     @Unique private boolean voxelflow$invOpen = false;
+    @Unique private boolean voxelflow$openedFromWorld = false;
+    @Unique private boolean voxelflow$spritesUploaded = false;
     @Unique private boolean voxelflow$prevE = false;
     @Unique private boolean voxelflow$prevInvQ = false;
     @Unique private int     voxelflow$prevInvNum = -1;
@@ -197,7 +199,7 @@ public abstract class MinecraftMixin {
                 }
                 String savePath = this.gameDirectory.toPath().resolve("voxelflow_stone_world.bin").toAbsolutePath().toString();
                 VoxelFlowNative.stoneInit(dirtL, cobbleL, stoneL, savePath);
-                this.voxelflow$uploadMcBlockSprites();
+                if (!this.voxelflow$spritesUploaded) { this.voxelflow$uploadMcBlockSprites(); this.voxelflow$spritesUploaded = true; }
                 int[] stages = new int[10];
                 for (int i = 0; i < 10; i++) {
                     stages[i] = needDirectBlocks ? (3 + i) : VoxelFlowAtlasCache.getLayerByName("block/destroy_stage_" + i, -1);
@@ -226,6 +228,7 @@ public abstract class MinecraftMixin {
                 if (escEdge) {
                     if (this.voxelflow$invOpen) {
                         this.voxelflow$invOpen = false;
+                        this.voxelflow$openedFromWorld = false;
                         VoxelFlowNative.stoneCloseContainer();
                     } else if (this.voxelflow$devOpen) {
                         this.voxelflow$devOpen = false;
@@ -283,6 +286,7 @@ public abstract class MinecraftMixin {
                         VoxelFlowNative.stonePlace();
                         if (VoxelFlowNative.stoneHasOpenContainer()) {
                             this.voxelflow$invOpen = true;
+                            this.voxelflow$openedFromWorld = true;
                             this.voxelflow$firstMouse = true;
                             this.voxelflow$setGrabbed(win, false);
                         }
@@ -360,6 +364,11 @@ public abstract class MinecraftMixin {
                         int key1to9 = (numNow >= 0 && numNow != this.voxelflow$prevInvNum) ? numNow : -1;
                         this.voxelflow$prevInvNum = numNow;
                         VoxelFlowNative.gl46DrawInventory(fbW, fbH, mx, my, lmb, rmb, shift, ctrl, qEdge, key1to9);
+                        if (this.voxelflow$openedFromWorld && !VoxelFlowNative.stoneHasOpenContainer()) {
+                            this.voxelflow$invOpen = false;
+                            this.voxelflow$openedFromWorld = false;
+                            this.voxelflow$firstMouse = true;
+                        }
                     }
                 }
             }
@@ -460,6 +469,8 @@ public abstract class MinecraftMixin {
                     buf.flip();
                     VoxelFlowNative.glUploadSpriteBC1(baseLayer + f, buf, 16, 16);
                     if (f == 0 && uiLayer >= 0 && uiLayer < 2048) {
+                        buf.rewind();
+                        VoxelFlowNative.glUploadSpriteBC1(uiLayer, buf, 16, 16);
                         buf.rewind();
                         VoxelFlowNative.uiUploadIconTex(uiLayer, buf);
                     }
@@ -837,8 +848,8 @@ public abstract class MinecraftMixin {
         String[][] rsTex = {
             { "textures/item/redstone.png",                "textures/block/redstone_block.png" }, // 1296 (UI icon)
             { "textures/block/redstone_block.png",         "textures/block/stone.png" },          // 1297
-            { "textures/block/redstone_torch.png",         "textures/block/torch.png" },          // 1298
-            { "textures/block/redstone_torch_off.png",     "textures/block/redstone_torch.png" }, // 1299
+            { "textures/block/redstone_torch_off.png",     "textures/block/redstone_torch.png" }, // 1298 (OFF)
+            { "textures/block/redstone_torch.png",         "textures/block/torch.png" },          // 1299 (ON)
             { "textures/item/repeater.png",                "textures/block/repeater.png" },       // 1300 (UI icon)
             { "textures/block/repeater_on.png",            "textures/block/repeater.png" },       // 1301
             { "textures/item/comparator.png",              "textures/block/comparator.png" },     // 1302 (UI icon)
