@@ -409,7 +409,8 @@ static void sync_occ_hierarchy_gpu(const float cam[3]) {
                             uint32_t wy = (uint32_t)sy * 16u + y;
                             for (uint32_t z = 0; z < 16u; ++z) {
                                 uint32_t wz = (uint32_t)sz * 16u + z;
-                                uint64_t row64 = sec->occ_mask[(y << 2u) | (z >> 2u)];
+                                uint64_t lrow64 = sec->light_mask ? sec->light_mask[(y << 2u) | (z >> 2u)] : 0ULL;
+                                uint64_t row64 = sec->occ_mask[(y << 2u) | (z >> 2u)] & ~lrow64;
                                 uint32_t row16 = (uint32_t)((row64 >> ((z & 3u) << 4u)) & 0xFFFFu);
                                 if (row16) {
                                     uint32_t wx0 = (uint32_t)sx * 16u;
@@ -565,15 +566,21 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
             }
         }
     }
-    /* 6/20 LIGHT: Gather colored, flickering lights from lazy 512B light_mask */
+    /* 6/20 LIGHT: Gather colored, flickering lights with 4x4x4 sub-cell clustering (zero malloc) */
     float ltime = (float)g_world_tick * (1.0f / 60.0f) + alpha * (1.0f / 60.0f);
     for (uint32_t sec_i = 0; sec_i < g_sec_cnt && lcnt < VF_MAX_GPU_LIGHTS; ++sec_i) {
         if (!g_secs[sec_i].light_mask) continue;
         const stone_sec_t *lsec = &g_secs[sec_i];
         int32_t bx0 = lsec->sx * 16, by0 = lsec->sy * 16, bz0 = lsec->sz * 16;
-        for (int w = 0; w < 64 && lcnt < VF_MAX_GPU_LIGHTS; ++w) {
+        float scx = (float)bx0 + 8.0f - cam[0], scy = (float)by0 + 8.0f - cam[1], scz = (float)bz0 + 8.0f - cam[2];
+        float max_sd = dist_blk + 32.0f;
+        if (scx * scx + scy * scy + scz * scz > max_sd * max_sd) continue;
+        typedef struct { float sx, sy, sz, cr, cg, cb, max_r; uint16_t cnt; } vf_lcell_t;
+        vf_lcell_t cells[64];
+        uint64_t used_cells = 0ULL;
+        for (int w = 0; w < 64; ++w) {
             uint64_t mask = lsec->light_mask[w];
-            while (mask && lcnt < VF_MAX_GPU_LIGHTS) {
+            while (mask) {
                 int bit = __builtin_ctzll(mask);
                 mask &= mask - 1ULL;
                 uint32_t ly_i = (uint32_t)(w >> 2), lz_i = (uint32_t)(((w & 3) << 2) | (bit >> 4)), lx_i = (uint32_t)(bit & 15);
@@ -621,12 +628,32 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
                     float ph = (float)((lx_i * 19u + lz_i * 37u) & 63u);
                     intensity = 2.6f + 0.9f * sinf(ltime * 3.2f + ph);
                 }
-                lights[lcnt++] = (vf_gpu_light_t){
-                    .pos = { lx, ly, lz }, .radius = lr,
-                    .color = { cr * intensity, cg * intensity, cb * intensity }, .type = VF_LIGHT_POINT,
-                    .dir = {0,0,0}, .cos_outer = 0.0f
-                };
+                uint32_t ci = ((ly_i >> 2u) << 4u) | ((lz_i >> 2u) << 2u) | (lx_i >> 2u);
+                uint64_t cbit = 1ULL << ci;
+                if ((used_cells & cbit) == 0ULL) {
+                    cells[ci] = (vf_lcell_t){ lx, ly, lz, cr * intensity, cg * intensity, cb * intensity, lr, 1u };
+                    used_cells |= cbit;
+                } else {
+                    cells[ci].sx += lx; cells[ci].sy += ly; cells[ci].sz += lz;
+                    cells[ci].cr += cr * intensity; cells[ci].cg += cg * intensity; cells[ci].cb += cb * intensity;
+                    if (lr > cells[ci].max_r) cells[ci].max_r = lr;
+                    cells[ci].cnt++;
+                }
             }
+        }
+        while (used_cells && lcnt < VF_MAX_GPU_LIGHTS) {
+            int ci = __builtin_ctzll(used_cells);
+            used_cells &= used_cells - 1ULL;
+            const vf_lcell_t *cl = &cells[ci];
+            float inv = 1.0f / (float)cl->cnt;
+            float boost = 1.0f + 0.12f * (float)(cl->cnt - 1u);
+            if (boost > 1.55f) boost = 1.55f;
+            float rad = cl->max_r + ((cl->cnt > 1u) ? 1.5f : 0.0f);
+            lights[lcnt++] = (vf_gpu_light_t){
+                .pos = { cl->sx * inv, cl->sy * inv, cl->sz * inv }, .radius = rad,
+                .color = { cl->cr * inv * boost, cl->cg * inv * boost, cl->cb * inv * boost }, .type = VF_LIGHT_POINT,
+                .dir = {0,0,0}, .cos_outer = 0.0f
+            };
         }
     }
     /* Dynamic Held Light: holding any glowing block in the active hotbar slot illuminates around player */

@@ -109,40 +109,71 @@ vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, float metall
     return (diff + spec) * radiance * ndotl;
 }
 
+shared int  s_min_x, s_min_y, s_min_z;
+shared int  s_max_x, s_max_y, s_max_z;
+shared uint s_tile_cnt;
+shared uint s_tile_idx[128];
+
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(u_LightOut);
-    if (px.x >= sz.x || px.y >= sz.y) return;
-
-    vec4 gnorm = texelFetch(u_GNormal, px, 0);
-    if (gnorm.w < 0.5) {
-        imageStore(u_LightOut, px, vec4(0.0));
-        return;
-    }
-
-    vec4 grel = texelFetch(u_GRelPos, px, 0);
-    float dist = length(grel.xyz);
+    bool in_bounds = (px.x < sz.x && px.y < sz.y);
+    vec4 gnorm = in_bounds ? texelFetch(u_GNormal, px, 0) : vec4(0.0);
+    bool valid_geom = (in_bounds && gnorm.w >= 0.5);
+    vec4 grel = valid_geom ? texelFetch(u_GRelPos, px, 0) : vec4(0.0);
     uint frame_idx = floatBitsToUint(u_AmbientFrame.w);
-
-    /* Software VRS + Checkerboard:
-     * Near (< 24m): 2x1 Checkerboard (50% pixels per frame)
-     * Mid/Far (>= 24m): 2x2 VRS (25% pixels per frame) */
-    bool active_px;
-    if (dist < 24.0) {
-        active_px = (((px.x + px.y + int(frame_idx)) & 1) == 0);
-    } else {
-        active_px = (((px.x & 1) == 0) && ((px.y & 1) == 0));
+    bool do_shade = false;
+    vec3 world_pos = vec3(0.0);
+    if (valid_geom) {
+        float dist = length(grel.xyz);
+        bool active_px = (dist < 24.0)
+            ? (((px.x + px.y + int(frame_idx)) & 1) == 0)
+            : (((px.x & 1) == 0) && ((px.y & 1) == 0));
+        if (active_px) {
+            do_shade = true;
+            world_pos = grel.xyz + u_CamPos.xyz;
+        }
     }
-
-    if (!active_px) {
+    uint lid = gl_LocalInvocationIndex;
+    if (lid == 0u) {
+        s_min_x = 2147483647;  s_min_y = 2147483647;  s_min_z = 2147483647;
+        s_max_x = -2147483648; s_max_y = -2147483648; s_max_z = -2147483648;
+        s_tile_cnt = 0u;
+    }
+    barrier();
+    if (do_shade) {
+        ivec3 q = ivec3(floor(world_pos * 16.0));
+        atomicMin(s_min_x, q.x); atomicMin(s_min_y, q.y); atomicMin(s_min_z, q.z);
+        atomicMax(s_max_x, q.x); atomicMax(s_max_y, q.y); atomicMax(s_max_z, q.z);
+    }
+    barrier();
+    uint light_cnt = uint(u_OccOriginCount.w);
+    uint cnt = min(light_cnt, 4096u);
+    if (s_min_x <= s_max_x) {
+        vec3 bmin = vec3(float(s_min_x), float(s_min_y), float(s_min_z)) * 0.0625;
+        vec3 bmax = vec3(float(s_max_x), float(s_max_y), float(s_max_z)) * 0.0625 + vec3(0.0625);
+        for (uint i = lid; i < cnt; i += 64u) {
+            GpuLight L = g_lights[i];
+            bool hit = (L.type == 0u);
+            if (!hit) {
+                vec3 cl = clamp(L.pos, bmin, bmax);
+                vec3 dv = L.pos - cl;
+                hit = (dot(dv, dv) < L.radius * L.radius);
+            }
+            if (hit) {
+                uint sl = atomicAdd(s_tile_cnt, 1u);
+                if (sl < 128u) s_tile_idx[sl] = i;
+            }
+        }
+    }
+    barrier();
+    if (!in_bounds) return;
+    if (!do_shade) {
         imageStore(u_LightOut, px, vec4(0.0));
         return;
     }
-
     vec3 N = normalize(gnorm.xyz * 2.0 - 1.0);
     vec3 V = normalize(-grel.xyz);
-    vec3 world_pos = grel.xyz + u_CamPos.xyz;
-
     vec4 galb = texelFetch(u_GAlbedo, px, 0);
     vec3 albedo = pow(max(galb.rgb, vec3(0.0)), vec3(2.2));
     float ao = galb.a;
@@ -153,7 +184,6 @@ void main() {
     float roughness = clamp(mat_code - float(profile) * 2.0, 0.08, 0.98);
     bool  soft_wrap = (profile == 2);
 
-    uint light_cnt = uint(u_OccOriginCount.w);
     vec3 sky_amb = u_AmbientFrame.xyz;
     vec3 gnd_amb = sky_amb * vec3(0.45, 0.42, 0.38);
     vec3 hemi_amb = mix(gnd_amb, sky_amb, N.y * 0.5 + 0.5);
@@ -174,9 +204,10 @@ void main() {
     }
 
     vec3 ro = world_pos + N * 0.04;
-    uint cnt = min(light_cnt, 4096u);
-    for (uint i = 0u; i < cnt; ++i) {
-        GpuLight L = g_lights[i];
+    uint tcnt = min(s_tile_cnt, 128u);
+    uint pt_shadows = 0u;
+    for (uint ti = 0u; ti < tcnt; ++ti) {
+        GpuLight L = g_lights[s_tile_idx[ti]];
         if (L.type == 0u) {
             vec3 ld = normalize(L.pos);
             float raw_nl = dot(N, ld);
@@ -204,7 +235,11 @@ void main() {
                         att *= smoothstep(L.cos_outer, L.cos_outer + 0.08, cone);
                     }
                     if (att > 0.005) {
-                        float vis = trace_voxel_shadow(ro, ld, d - 0.1);
+                        float vis = 1.0;
+                        if (d > 1.1 && pt_shadows < 4u) {
+                            vis = trace_voxel_shadow(ro, ld, d - 0.1);
+                            pt_shadows++;
+                        }
                         if (vis > 0.0) {
                             if (raw_nl > 0.0) total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color * att) * vis;
                             else if (soft_wrap) total_hdr += albedo * (L.color * att) * (ndotl * 0.60 * vis);
