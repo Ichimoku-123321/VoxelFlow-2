@@ -20,6 +20,10 @@ layout(std140, set = 0, binding = 9) uniform WorldUniforms {
     ivec4 u_OccOriginCount;
     vec4  u_AmbientFrame;
 };
+/* SSOT per-layer texture metadata (bits 0..2 = light_profile) */
+layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
+    uint g_tex_meta[];
+};
 
 layout(location = 0) out vec2 v_UV;
 layout(location = 1) flat out uint v_TexLayer;
@@ -42,18 +46,6 @@ const vec3 FACE_NORMALS[6] = vec3[6](
 const vec2 QUAD_UVS[6] = vec2[6](
     vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
 );
-
-
-float get_dyn_light_profile(uint tex) {
-    if (tex == 14u || tex == 1173u || (tex >= 1056u && tex < 1088u)) return 4.0;
-    if (tex == 1248u || tex == 1249u || tex == 1251u || tex == 1252u ||
-        tex == 1255u || tex == 1256u || (tex >= 1257u && tex <= 1262u)) return 4.0;
-    if (tex == 1154u || tex == 1158u || tex == 1162u ||
-        tex == 1215u || tex == 1250u || tex == 1253u || tex == 1254u) return 3.0;
-    if ((tex >= 1141u && tex <= 1146u) || tex == 1179u || tex == 1180u ||
-        (tex >= 1241u && tex <= 1243u)) return 2.0;
-    return 0.0;
-}
 
 void main() {
     DynInstance inst = g_dyn[gl_InstanceIndex];
@@ -96,7 +88,7 @@ void main() {
     v_WorldPos = world_pos;
     v_TexLayer = inst.tex_layer;
     v_AO = 1.0;
-    v_Mat = vec2(0.75, get_dyn_light_profile(inst.tex_layer));
+    v_Mat = vec2(0.75, float(g_tex_meta[inst.tex_layer & 2047u] & 7u));
     vec2 uv = QUAD_UVS[corner];
     if (nrm < 4u) uv.y = mix(1.0 - t0, 1.0 - t1, local.y);
     v_UV = uv;

@@ -5,7 +5,6 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-option(VF_BUILD_JNI "Build JNI bridge for Java 21 / NeoForge" ON)
 
 set(VF_CORE_SOURCES
     src/combat_core.c
@@ -21,13 +20,6 @@ set(VF_CORE_SOURCES
     src/vf_duelist.c
 )
 
-if(VF_BUILD_JNI)
-    find_package(JNI QUIET)
-    if(JNI_FOUND)
-        list(APPEND VF_CORE_SOURCES src/vf_jni.c)
-    else()
-        message(STATUS "JNI not found; building standalone C11 core without JNI bridge")
-    endif()
 endif()
 
 add_library(voxelflow_combat SHARED ${VF_CORE_SOURCES})
@@ -36,10 +28,6 @@ target_include_directories(voxelflow_combat PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-if(VF_BUILD_JNI AND JNI_FOUND)
-    target_compile_definitions(voxelflow_combat PRIVATE VF_BUILD_JNI=1)
-    target_include_directories(voxelflow_combat PRIVATE ${JNI_INCLUDE_DIRS})
-endif()
 
 if(MSVC)
     target_compile_options(voxelflow_combat PRIVATE /O2 /W4 /WX)

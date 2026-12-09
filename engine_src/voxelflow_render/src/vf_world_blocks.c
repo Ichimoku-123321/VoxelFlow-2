@@ -1148,24 +1148,138 @@ void upload_procedural_block(uint32_t layer, uint8_t r0, uint8_t g0, uint8_t b0,
             rgba[i + 3] = 255;
         }
     }
-    vf_world_gl_upload_sprite_bc1(layer, rgba, 16u, 16u);
+    vf_vk_upload_sprite_rgba(layer, rgba, 16u, 16u);
 }
 
+/* ============================================================================
+ * SSOT Block & Texture Metadata Builder (Law #3: zero hardcoded GLSL/UI IDs)
+ * ============================================================================ */
+static void finalize_block_defs_ssot(void) {
+    for (uint32_t id = 1u; id < g_block_def_count; ++id) {
+        vf_block_def_t *d = &g_block_defs[id];
+        uint16_t t0 = d->tex_faces[0];
 
+        /* 1. ui_box_mode (2 bits): 0=ICON, 1=BLOCK3D, 2=SLAB3D, 3=PLATE3D */
+        uint8_t um = ((d->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) ? VF_UIMODE_ICON : VF_UIMODE_BLOCK3D;
+        if (d->category == VF_CAT_SHAPE) {
+            uint8_t sk = d->orient_mode;
+            if (sk == VF_SHAPE_SLAB)                             um = VF_UIMODE_SLAB3D;
+            else if (sk == VF_SHAPE_CARPET || sk == VF_SHAPE_TRAPDOOR) um = VF_UIMODE_PLATE3D;
+            else if (sk == VF_SHAPE_STAIRS || sk == VF_SHAPE_FENCE || sk == VF_SHAPE_WALL) um = VF_UIMODE_BLOCK3D;
+            else                                                 um = VF_UIMODE_ICON;
+        } else if (d->category == VF_CAT_REDSTONE) {
+            uint8_t rk = is_rs_block((uint16_t)id) ? VF_RS_RT_SPECS[id - g_rs_rt_start].rs_kind : VF_RS_KIND_NONE;
+            if (rk == VF_RS_KIND_BUS)                            um = VF_UIMODE_SLAB3D;
+            else if (rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU ||
+                     rk == VF_RS_KIND_PLATE || rk == VF_RS_KIND_BUTTON) um = VF_UIMODE_PLATE3D;
+            else                                                 um = ((d->flags & VF_BLK_F_CUSTOM_MODEL) != 0u) ? VF_UIMODE_ICON : VF_UIMODE_BLOCK3D;
+        } else if (d->category == VF_CAT_CONTAINER) {
+            uint8_t sk = d->orient_mode;
+            if (sk == VF_SHAPE_CHEST || sk == VF_SHAPE_STONECUTTER || sk == VF_SHAPE_BEACON) um = VF_UIMODE_BLOCK3D;
+        }
+
+        /* 2. light_profile (3 bits) + tex_meta_flags (selective emissive, uv_crop, is_lava) */
+        uint8_t prof  = (d->flags & VF_BLK_F_METALLIC) ? VF_LIGHT_PROF_METAL : VF_LIGHT_PROF_STD;
+        uint8_t mflag = 0u;
+        if (d->category == VF_CAT_LIGHT) {
+            uint8_t sk = d->orient_mode;
+            if (sk == VF_SHAPE_TORCH)        mflag |= (uint8_t)((1u << 1u) | 1u); /* uv_crop=1(torch) + selective_emissive */
+            else if (sk == VF_SHAPE_LANTERN) mflag |= (uint8_t)((2u << 1u) | 1u); /* uv_crop=2(lantern) + selective_emissive */
+            else if (sk == VF_SHAPE_CANDLE)  mflag |= (uint8_t)((3u << 1u) | 1u); /* uv_crop=3(candle) + selective_emissive */
+            else if (sk == VF_SHAPE_CAMPFIRE) mflag |= 1u;                         /* selective_emissive */
+            /* Soft emissive: redstone torch, candle, campfire; Bright: torches, lanterns, glowstone, sea lantern, etc. */
+            if (sk == VF_SHAPE_CANDLE || sk == VF_SHAPE_CAMPFIRE || (d->light_radius > 0u && d->light_radius <= 8u)) {
+                prof = VF_LIGHT_PROF_EMISSIVE_SOFT;
+            } else if (d->flags & VF_BLK_F_EMITS_LIGHT) {
+                prof = VF_LIGHT_PROF_EMISSIVE_BRIGHT;
+            }
+        } else if (d->category == VF_CAT_FLUID && id == g_lava_blk_id) {
+            prof  = VF_LIGHT_PROF_EMISSIVE_BRIGHT;
+            mflag |= (1u << 3u); /* is_lava */
+        } else if (d->category == VF_CAT_CONTAINER && d->orient_mode == VF_SHAPE_BEACON) {
+            prof = VF_LIGHT_PROF_EMISSIVE_BRIGHT;
+        } else if (d->category == VF_CAT_CONTAINER && d->orient_mode == VF_SHAPE_CHEST) {
+            prof = VF_LIGHT_PROF_SOFT_WRAP;
+        } else if (d->category == VF_CAT_FLORA &&
+                   (id == g_flora_oak_leaf_id || id == g_flora_birch_leaf_id || id == g_flora_spruce_leaf_id)) {
+            prof = VF_LIGHT_PROF_SOFT_WRAP;
+        } else if ((d->flags & VF_BLK_F_EMITS_LIGHT) != 0u) {
+            prof = (d->light_radius >= 12u) ? VF_LIGHT_PROF_EMISSIVE_BRIGHT : VF_LIGHT_PROF_EMISSIVE_SOFT;
+        } else if (t0 == 14u) {
+            prof = VF_LIGHT_PROF_EMISSIVE_BRIGHT;
+        }
+        d->ssot_flags = VF_BLK_PACK_SSOT(prof, um, mflag);
+    }
+}
+
+void vf_stone_build_tex_meta(uint32_t out_meta[VF_TEX_META_LAYERS]) {
+    if (!out_meta) return;
+    memset(out_meta, 0, sizeof(uint32_t) * VF_TEX_META_LAYERS);
+
+    /* 1. Project every block_def's SSOT profile & flags onto its 6 face texture layers */
+    for (uint32_t id = 1u; id < g_block_def_count; ++id) {
+        const vf_block_def_t *d = &g_block_defs[id];
+        uint8_t  lp   = VF_BLK_LIGHT_PROF(d);
+        uint8_t  tmf  = VF_BLK_TEX_META(d);
+        uint32_t word = ((uint32_t)lp & VF_TEX_META_PROF_MASK)
+                      | (((uint32_t)tmf & 1u) ? VF_TEX_META_SELECTIVE_EMISSIVE : 0u)
+                      | ((((uint32_t)tmf >> 1u) & 3u) << VF_TEX_META_UV_CROP_SHIFT)
+                      | (((uint32_t)tmf & 8u) ? VF_TEX_META_IS_LAVA : 0u);
+        if (word == 0u) continue;
+        for (int f = 0; f < 6; ++f) {
+            uint16_t layer = d->tex_faces[f];
+            if (layer < VF_TEX_META_LAYERS) {
+                uint32_t prev = out_meta[layer];
+                uint32_t p_prof = prev & VF_TEX_META_PROF_MASK;
+                uint32_t n_prof = word & VF_TEX_META_PROF_MASK;
+                uint32_t best_prof = (n_prof > p_prof) ? n_prof : p_prof;
+                out_meta[layer] = (prev & ~VF_TEX_META_PROF_MASK) | (word & ~VF_TEX_META_PROF_MASK) | best_prof;
+            }
+        }
+    }
+
+    /* 2. Auxiliary multi-frame / sub-part layers not stored in tex_faces[0..5] */
+    for (uint32_t l = VF_FLUID_TEX_LAVA_ANIM; l < VF_FLUID_TEX_LAVA_ANIM + 32u; ++l) {
+        out_meta[l] = VF_LIGHT_PROF_EMISSIVE_BRIGHT | VF_TEX_META_IS_LAVA;
+    }
+    /* Chest latches (1179,1180) & interior cavities (1198,1199): soft wrap */
+    out_meta[1179u] = (out_meta[1179u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_SOFT_WRAP;
+    out_meta[1180u] = (out_meta[1180u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_SOFT_WRAP;
+    out_meta[1198u] = (out_meta[1198u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_SOFT_WRAP;
+    out_meta[1199u] = (out_meta[1199u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_SOFT_WRAP;
+    /* Lit furnace fronts (1154,1158,1162) & active glow berries (1215): soft emissive */
+    out_meta[1154u] = (out_meta[1154u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_EMISSIVE_SOFT;
+    out_meta[1158u] = (out_meta[1158u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_EMISSIVE_SOFT;
+    out_meta[1162u] = (out_meta[1162u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_EMISSIVE_SOFT;
+    out_meta[1215u] = (out_meta[1215u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_EMISSIVE_SOFT;
+    /* Redstone torch off/on (1298/1299): torch UV crop + selective emissive when lit */
+    out_meta[1298u] |= VF_TEX_META_UV_TORCH;
+    out_meta[1299u]  = (out_meta[1299u] & ~VF_TEX_META_PROF_MASK) | VF_LIGHT_PROF_EMISSIVE_SOFT
+                     | VF_TEX_META_SELECTIVE_EMISSIVE | VF_TEX_META_UV_TORCH;
+}
+
+void vf_stone_sync_tex_meta(void) {
+    uint32_t meta[VF_TEX_META_LAYERS];
+    vf_stone_build_tex_meta(meta);
+    vf_vk_upload_tex_meta(meta, VF_TEX_META_LAYERS);
+}
 
 void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, const char *save_path) {
     if (save_path && save_path[0]) {
         snprintf(g_save_path, sizeof(g_save_path), "%s", save_path);
     }
-    vf_gl_state_t *gl = vf_world_get_gl_state();
-    if (!gl || !gl->initialized) {
-        if (vf_world_gl_init(16u, 2048u) == 0) {
+    if (vf_vk_is_active()) {
+        if (vf_vk_world_init(16u, 2048u) == 0 && dirt_tex == 0u && cobble_tex == 0u && stone_tex == 0u) {
             upload_procedural_block(0u, 128, 128, 132, 16);
             upload_procedural_block(1u, 134, 96, 67, 16);
             upload_procedural_block(2u, 114, 114, 118, 22);
             g_tex[VF_ST_STONE]  = 0;
             g_tex[VF_ST_DIRT]   = 1;
             g_tex[VF_ST_COBBLE] = 2;
+        } else {
+            g_tex[VF_ST_DIRT]   = dirt_tex;
+            g_tex[VF_ST_COBBLE] = cobble_tex;
+            g_tex[VF_ST_STONE]  = stone_tex;
         }
     } else {
         g_tex[VF_ST_DIRT]   = dirt_tex;
@@ -1193,6 +1307,8 @@ void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, c
     vf_sapling_heap_init(&g_sapling_heap);
     g_flora_sec_cursor = 0u;
     init_block_defs();
+    finalize_block_defs_ssot();
+    vf_stone_sync_tex_meta();
     if (!g_dag) g_dag = vf_dag_create(0u);
     if (!g_mesh_arena_ready) {
         if (vf_arena_init(&g_mesh_arena, 16u * 1024u * 1024u) == 0) {
@@ -1227,6 +1343,7 @@ void vf_stone_set_extra_tex(uint16_t sand_tex, uint16_t torch_tex) {
     g_tex[VF_ST_TORCH] = torch_tex;
     set_block_def_tex_all(VF_ST_SAND, sand_tex);
     set_block_def_tex_all(VF_ST_TORCH, torch_tex);
+    vf_stone_sync_tex_meta();
 }
 
 /* ============================================================================
@@ -1243,6 +1360,24 @@ void vf_stone_upload_tool_template(int tool_class, int mat_slot, const uint8_t *
         g_tool_bank.has_ore[cls][mat_slot] = 1u;
     }
     vf_tool_rebuild_head_mask(&g_tool_bank, cls);
+    resynth_all_tool_icons();
+}
+
+void resynth_all_tool_icons(void) {
+    uint8_t rgba16[16u * 16u * 4u];
+    for (uint32_t tid = 1u; tid < VF_TOOL_POOL_CAP; ++tid) {
+        if (!g_tool_pool.used[tid]) continue;
+        uint32_t cls = g_tool_pool.tool_class[tid];
+        if (cls >= VF_TOOL_CLASS_COUNT) continue;
+        uint16_t layer = g_tool_pool.tex_layer[tid];
+        if (layer == 0u) {
+            layer = (uint16_t)(VF_TOOL_DYN_TEX_BASE + tid);
+            g_tool_pool.tex_layer[tid] = layer;
+        }
+        vf_tool_synth_tex16(&g_tool_bank, cls, g_tool_pool.ores[tid], rgba16);
+        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        vf_ui_upload_icon_tex(layer, rgba16);
+    }
 }
 
 uint8_t vf_stone_forge_tool(int tool_class, const uint16_t ores[8]) {
@@ -1279,7 +1414,7 @@ uint8_t vf_stone_forge_tool(int tool_class, const uint16_t ores[8]) {
     uint8_t rgba16[16u * 16u * 4u];
     vf_tool_synth_tex16(&g_tool_bank, (uint32_t)tool_class, ores, rgba16);
     uint16_t layer = g_tool_pool.tex_layer[tid];
-    vf_world_gl_upload_sprite_bc1(layer, rgba16, 16u, 16u);
+    vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
     vf_ui_upload_icon_tex(layer, rgba16);
     return tid;
 }

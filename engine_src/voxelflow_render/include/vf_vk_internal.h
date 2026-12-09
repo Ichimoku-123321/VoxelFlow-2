@@ -290,6 +290,11 @@ typedef struct vf_vk_state {
     VkDeviceMemory ssbo_origins_mem;
     void          *ssbo_origins_mapped;
 
+    VkBuffer       ssbo_tex_meta;
+    VkDeviceMemory ssbo_tex_meta_mem;
+    void          *ssbo_tex_meta_mapped;
+    uint32_t       tex_meta_cpu[VF_VK_MAX_TEX_LAYERS];
+
     VkBuffer       ssbo_occ[VF_VK_FRAMES_IN_FLIGHT];
     VkDeviceMemory ssbo_occ_mem[VF_VK_FRAMES_IN_FLIGHT];
     void          *ssbo_occ_mapped[VF_VK_FRAMES_IN_FLIGHT];

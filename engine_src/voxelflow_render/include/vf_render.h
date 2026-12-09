@@ -9,23 +9,56 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * VoxelFlow Render Core — Strategy A (Pure C11 DOD, OpenGL 4.6 AZDO Ready)
+ * VoxelFlow Render Core — Pure C11 DOD Types (Vulkan 1.3 Only, Zero OpenGL)
  * - 8-byte solid cube faces (SSBO Programmable Vertex Pulling)
- * - 12-byte packed Generic Pass vertices (from 32-byte BakedQuad)
- * - 8 KB/section RGB+Sky 3D Flood-Fill light (uint16_t per voxel)
- * - Fast on-the-fly BC1 (DXT1) 8:1 texture compression for GL_TEXTURE_2D_ARRAY
+ * - 48-byte std430 GPU lights & dynamic instances
+ * - Per-layer texture metadata SSBO bitfield (SSOT for shaders)
  * ============================================================================ */
 
 #define VF_CHUNK_SIZE       16u
 #define VF_CHUNK_VOXELS     4096u   /* 16 * 16 * 16 */
-#define VF_LIGHT_QUEUE_CAP  8192u
+#define VF_WORLD_MAX_FACES  4194304u
+#define VF_MAX_GPU_LIGHTS   4096u
+#define VF_TEX_META_LAYERS  2048u
 
-/* 8-byte packed solid cube face (replaces 4 x 20B = 80B Sodium vertices -> 10x smaller) */
+/* Per-layer GPU texture metadata (uint32_t g_tex_meta[2048], binding 13):
+ *   bits 0..2 : light_profile (0=std, 1=metal, 2=soft_wrap, 3=emissive_soft, 4=emissive_bright)
+ *   bit  3    : VF_TEX_META_SELECTIVE_EMISSIVE (flame/glass glows, wood/iron frame stays natural)
+ *   bits 4..5 : uv_crop_mode for sub-voxels (0=none, 1=torch, 2=lantern, 3=candle)
+ *   bit  6    : VF_TEX_META_IS_LAVA (lava fluid animation speed & flow stride) */
+#define VF_TEX_META_PROF_MASK          0x07u
+#define VF_TEX_META_SELECTIVE_EMISSIVE (1u << 3u)
+#define VF_TEX_META_UV_CROP_SHIFT      4u
+#define VF_TEX_META_UV_CROP_MASK       (3u << 4u)
+#define VF_TEX_META_UV_TORCH           (1u << 4u)
+#define VF_TEX_META_UV_LANTERN         (2u << 4u)
+#define VF_TEX_META_UV_CANDLE          (3u << 4u)
+#define VF_TEX_META_IS_LAVA            (1u << 6u)
+
+enum {
+    VF_LIGHT_PROF_STD             = 0u,
+    VF_LIGHT_PROF_METAL           = 1u,
+    VF_LIGHT_PROF_SOFT_WRAP       = 2u,
+    VF_LIGHT_PROF_EMISSIVE_SOFT   = 3u,
+    VF_LIGHT_PROF_EMISSIVE_BRIGHT = 4u
+};
+
+enum {
+    VF_UIMODE_ICON    = 0u,
+    VF_UIMODE_BLOCK3D = 1u,
+    VF_UIMODE_SLAB3D  = 2u,
+    VF_UIMODE_PLATE3D = 3u
+};
+
+enum {
+    VF_LIGHT_SUN   = 0u,
+    VF_LIGHT_POINT = 1u,
+    VF_LIGHT_SPOT  = 2u
+};
+
+/* 8-byte packed solid cube face */
 typedef uint64_t vf_solid_face_t;
 
-/* Pack/unpack helpers for 8-byte face:
- * Low 32:  x:5 | y:5 | z:5 | normal:3 (0..5) | tex_layer:14 (up to 16384 textures)
- * High 32: w:4 | h:4 | ao:8 | rgb_light:12 (R4G4B4) | sky_light:4 */
 static inline vf_solid_face_t vf_pack_solid_face(
     uint32_t x, uint32_t y, uint32_t z, uint32_t norm, uint32_t tex_layer,
     uint32_t w, uint32_t h, uint32_t ao, uint32_t rgb12, uint32_t sky4)
@@ -43,57 +76,58 @@ static inline vf_solid_face_t vf_pack_solid_face(
     return ((uint64_t)hi << 32) | (uint64_t)lo;
 }
 
-/* 12-byte packed vertex for non-cubic Generic Pass (Create pipes, stairs, etc.) */
-#pragma pack(push, 1)
-typedef struct vf_generic_vertex {
-    int16_t  x, y, z;       /* Fixed-point 1/1024 block within section */
-    uint16_t u, v;          /* Normalized uint16 UV (0..65535) */
-    uint16_t tex_layer;     /* GL_TEXTURE_2D_ARRAY layer index */
-    uint16_t light_ao;      /* R4G4B4 + Sky4 */
-} vf_generic_vertex_t;      /* 14 bytes (or 12 bytes without separate layer) -> >2x smaller than 32B */
-#pragma pack(pop)
+/* 48-byte std430 GPU light descriptor (Sun / Point Lamp / Spotlight) */
+typedef struct vf_gpu_light {
+    float    pos[3];     /* World position (or direction toward sun for SUN) */
+    float    radius;     /* Max range in blocks (ignored for SUN) */
+    float    color[3];   /* Linear RGB intensity */
+    uint32_t type;       /* VF_LIGHT_SUN / VF_LIGHT_POINT / VF_LIGHT_SPOT */
+    float    dir[3];     /* Spot direction */
+    float    cos_outer;  /* Outer cone cosine for SPOT */
+} vf_gpu_light_t;
 
-/* Padded 18x18x18 section input for branchless bitmask meshing (16^3 + 1-block neighbor border) */
-typedef struct vf_section_input {
-    _Alignas(64) uint16_t block_tex[18][18][18];   /* 0 = air/transparent, >0 = tex_layer + 1 */
-    _Alignas(64) uint32_t opaque_x[18][18];        /* Bit z = 1 if opaque at [y][x][z] */
-    _Alignas(64) uint16_t light_cells[VF_CHUNK_VOXELS]; /* R4|G4|B4|Sky4 */
-} vf_section_input_t;
+/* 16-byte VkDrawIndirectCommand */
+typedef struct vf_draw_indirect_cmd {
+    uint32_t count;         /* face_count * 6 vertices */
+    uint32_t instanceCount; /* 1 */
+    uint32_t first;         /* first_face * 6 */
+    uint32_t baseInstance;  /* section_id -> gl_BaseInstance in GLSL 460 */
+} vf_draw_indirect_cmd_t;
 
-/* 8 KB colored light grid per 16x16x16 section */
-typedef struct vf_light_section {
-    _Alignas(64) uint16_t cells[VF_CHUNK_VOXELS];  /* [y*256 + z*16 + x]: R:4|G:4|B:4|Sky:4 */
-    _Alignas(64) uint16_t opaque_rows[16][16];     /* 16-bit row mask along X */
-} vf_light_section_t;
+typedef struct vf_section_origin {
+    int32_t x, y, z, _pad;  /* Section world origin (block coords) */
+} vf_section_origin_t;
+
+/* 48-byte std430 instance record for smooth continuous-float dynamic bodies */
+typedef struct vf_dyn_instance {
+    float    pos[3];        /* Continuous world pos (center X, bottom Y, center Z) */
+    float    deform;        /* Volume-preserving vertical squash/stretch (or hinge child_z) */
+    float    size[3];       /* Full width X, height Y, depth Z */
+    float    rot_y;         /* Tumble/yaw angle in radians */
+    float    bend[2];       /* Parabolic lateral bend (or hinge pitch, child_y) */
+    uint32_t tex_layer;     /* Texture array layer */
+    uint32_t segs;          /* Vertical segments (0x80000000u = hinged bone) */
+} vf_dyn_instance_t;
 
 typedef struct vf_frustum_planes {
     float p[6][4]; /* ax + by + cz + d >= 0 */
 } vf_frustum_planes_t;
 
-/* Branchless bitmask solid face mesher -> writes packed 8-byte faces, returns face count */
-uint32_t vf_mesh_solid_section(const vf_section_input_t *sec,
-                               vf_solid_face_t *out_faces,
-                               uint32_t max_faces,
-                               uint64_t *out_anim_mask_64);
-
-/* Compress 32-byte vanilla BakedQuad vertices (pos xyz + uv + color) into compact Generic Pass */
-void vf_pack_generic_quad(const float *in_pos_xyz_4,
-                          const float *in_uv_4,
-                          uint16_t tex_layer,
-                          uint16_t light_ao,
-                          vf_generic_vertex_t *out_4_verts);
-
-/* Fast AABB vs 6-plane frustum test for 16x16x16 section (returns 1 if visible) */
-int vf_frustum_test_section(const vf_frustum_planes_t *f, float min_x, float min_y, float min_z);
-
-/* Colored 3D Flood-Fill light solver (no heap allocations) */
-void vf_light_clear(vf_light_section_t *ls);
-void vf_light_add_emitter(vf_light_section_t *ls, uint32_t x, uint32_t y, uint32_t z,
-                          uint8_t r4, uint8_t g4, uint8_t b4, uint8_t sky4);
-void vf_light_solve_floodfill(vf_light_section_t *ls);
-
-/* Fast C11 BC1 (DXT1) 8:1 RGBA8 -> BC1 texture compressor (width & height multiples of 4) */
-size_t vf_compress_rgba_to_bc1(const uint8_t *rgba, uint32_t width, uint32_t height, uint8_t *out_bc1);
+/* Fast branchless AABB vs 6-plane frustum test for 16x16x16 section (returns 1 if visible) */
+static inline int vf_frustum_test_section(const vf_frustum_planes_t *f, float min_x, float min_y, float min_z) {
+    float max_x = min_x + 16.0f;
+    float max_y = min_y + 16.0f;
+    float max_z = min_z + 16.0f;
+    for (int i = 0; i < 6; ++i) {
+        float px = (f->p[i][0] >= 0.0f) ? max_x : min_x;
+        float py = (f->p[i][1] >= 0.0f) ? max_y : min_y;
+        float pz = (f->p[i][2] >= 0.0f) ? max_z : min_z;
+        if (f->p[i][0] * px + f->p[i][1] * py + f->p[i][2] * pz + f->p[i][3] < 0.0f) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 #ifdef __cplusplus
 }

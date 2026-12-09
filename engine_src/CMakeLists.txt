@@ -5,8 +5,6 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-option(VF_BUILD_JNI "Build JNI bridge for Java 21 / NeoForge" OFF)
-
 set(VF_COMMON_SOURCES
     voxelflow_combat/src/combat_core.c
     voxelflow_combat/src/simd_sse42.c
@@ -23,25 +21,24 @@ set(VF_COMMON_SOURCES
     voxelflow_combat/src/vf_duelist.c
     voxelflow_world_nav/src/world_bitmask.c
     voxelflow_world_nav/src/nav_solver.c
-    voxelflow_render/src/render_mesher.c
-    voxelflow_render/src/render_light_bc1.c
-    voxelflow_render/src/gl46_backend.c
     voxelflow_render/src/vf_sdf_svo.c
-    voxelflow_render/src/vf_gl46_items.c
-    voxelflow_render/src/vf_render_bench.c
-    voxelflow_render/src/vf_world_render.c
-    voxelflow_render/src/vf_voxel_engine.c
-    voxelflow_render/src/vf_gl46_menu.c
     voxelflow_render/src/vf_ui.c
+    voxelflow_render/src/vf_menu_main.c
+    voxelflow_render/src/vf_menu_hud.c
+    voxelflow_render/src/vf_menu_inv.c
+    voxelflow_render/src/vf_menu_babbage.c
     voxelflow_render/src/vf_vk_core.c
     voxelflow_render/src/vf_vk_pipelines.c
     voxelflow_render/src/vf_vk_frame.c
     voxelflow_render/src/vf_world_blocks.c
     voxelflow_render/src/vf_world_mesh.c
+    voxelflow_render/src/vf_world_draw.c
     voxelflow_render/src/vf_world_fluids_flora.c
     voxelflow_render/src/vf_world_containers.c
     voxelflow_render/src/vf_world_redstone.c
     voxelflow_render/src/vf_world_player.c
+    voxelflow_render/src/vf_world_inv.c
+    voxelflow_render/src/vf_world_interact.c
     voxelflow_render/src/vf_world_save.c
     voxelflow_render/src/vf_phys_avx1.c
     voxelflow_render/src/vf_phys_avx2.c
@@ -51,14 +48,6 @@ set(VF_COMMON_SOURCES
     voxelflow_ai/src/vf_ai_trainer.c
     voxelflow_ai/src/vf_commander.c
 )
-
-if(VF_BUILD_JNI)
-    find_package(JNI QUIET)
-    if(JNI_FOUND)
-        list(APPEND VF_COMMON_SOURCES voxelflow_combat/src/vf_jni.c)
-    endif()
-endif()
-
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 file(GLOB VF_VK_SHADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/voxelflow_render/shaders/vk/*.vert"
@@ -85,11 +74,6 @@ target_include_directories(voxelflow PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/voxelflow_almighty/include
     ${CMAKE_CURRENT_SOURCE_DIR}/voxelflow_ai/include
 )
-
-if(VF_BUILD_JNI AND JNI_FOUND)
-    target_compile_definitions(voxelflow PRIVATE VF_BUILD_JNI=1)
-    target_include_directories(voxelflow PRIVATE ${JNI_INCLUDE_DIRS})
-endif()
 
 if(MSVC)
     target_compile_options(voxelflow PRIVATE /O2 /W4 /WX)
@@ -145,6 +129,3 @@ add_test(NAME world_nav_test        COMMAND vf_world_nav_tests)
 add_test(NAME render_dod_test       COMMAND vf_render_tests)
 add_test(NAME redstone_tool_test    COMMAND vf_redstone_tool_tests)
 add_test(NAME almighty_alife_test   COMMAND vf_almighty_tests)
-# Disabled for fast iteration (legacy AI tests)
-# add_test(NAME micro_ai_es_test      COMMAND vf_ai_train)
-# add_test(NAME commander_ai_test     COMMAND vf_commander_tests)

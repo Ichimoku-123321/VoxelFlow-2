@@ -16,6 +16,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
+/**
+ * Zero-JNI Java 25 FFM native bridge to libvoxelflow.so (pure Vulkan 1.3).
+ */
 public final class VoxelFlowNative {
     private static final Linker LINKER = Linker.nativeLinker();
     private static final SymbolLookup LIB = loadNative();
@@ -55,43 +58,38 @@ public final class VoxelFlowNative {
         return (buf != null) ? MemorySegment.ofBuffer(buf) : MemorySegment.NULL;
     }
 
-    private static final ValueLayout.OfInt    C_INT    = ValueLayout.JAVA_INT;
-    private static final ValueLayout.OfFloat  C_FLOAT  = ValueLayout.JAVA_FLOAT;
-    private static final ValueLayout.OfByte   C_BYTE   = ValueLayout.JAVA_BYTE;
-    private static final ValueLayout.OfShort  C_SHORT  = ValueLayout.JAVA_SHORT;
-    private static final ValueLayout.OfLong   C_LONG   = ValueLayout.JAVA_LONG;
-    private static final AddressLayout        C_PTR    = ValueLayout.ADDRESS;
+    private static final ValueLayout.OfInt   C_INT   = ValueLayout.JAVA_INT;
+    private static final ValueLayout.OfFloat C_FLOAT = ValueLayout.JAVA_FLOAT;
+    private static final ValueLayout.OfShort C_SHORT = ValueLayout.JAVA_SHORT;
+    private static final ValueLayout.OfLong  C_LONG  = ValueLayout.JAVA_LONG;
+    private static final AddressLayout       C_PTR   = ValueLayout.ADDRESS;
 
-    /* --- C11 Function Handles (Zero-JNI Panama FFM) --- */
+    /* --- Vulkan 1.3 Backend --- */
     private static final MethodHandle MH_VK_INIT = downcall("vf_vk_init",
             FunctionDescriptor.of(C_INT, C_LONG, C_INT, C_INT));
     private static final MethodHandle MH_VK_IS_ACTIVE = downcall("vf_vk_is_active",
             FunctionDescriptor.of(C_INT));
+    private static final MethodHandle MH_VK_UPLOAD_SPRITE_RGBA = downcall("vf_vk_upload_sprite_rgba",
+            FunctionDescriptor.of(C_INT, C_INT, C_PTR, C_INT, C_INT));
     private static final MethodHandle MH_VK_END_WORLD_FRAME = downcall("vf_vk_end_world_frame",
             FunctionDescriptor.ofVoid());
     private static final MethodHandle MH_VK_SHUTDOWN = downcall("vf_vk_shutdown",
             FunctionDescriptor.ofVoid());
 
-    private static final MethodHandle MH_WORLD_GL_INIT = downcall("vf_world_gl_init",
-            FunctionDescriptor.of(C_INT, C_INT, C_INT));
-    private static final MethodHandle MH_WORLD_GL_RESET = downcall("vf_world_gl_reset",
-            FunctionDescriptor.ofVoid());
-    private static final MethodHandle MH_GL_UPLOAD_SPRITE_BC1 = downcall("vf_world_gl_upload_sprite_bc1",
-            FunctionDescriptor.of(C_INT, C_INT, C_PTR, C_INT, C_INT));
-
-    private static final MethodHandle MH_GL46_RENDER_MAIN_MENU = downcall("vf_gl46_render_main_menu",
+    /* --- Menu / HUD / Inventory UI --- */
+    private static final MethodHandle MH_MENU_RENDER_MAIN_MENU = downcall("vf_menu_render_main_menu",
             FunctionDescriptor.of(C_INT, C_INT, C_INT, C_FLOAT, C_FLOAT, C_INT));
-    private static final MethodHandle MH_GL46_DRAW_HUD = downcall("vf_gl46_draw_hud",
+    private static final MethodHandle MH_MENU_DRAW_HUD = downcall("vf_menu_draw_hud",
             FunctionDescriptor.ofVoid(C_INT, C_INT, C_INT, C_FLOAT, C_FLOAT, C_FLOAT, C_INT, C_INT, C_INT));
-    private static final MethodHandle MH_GL46_DRAW_DEV_TILDE = downcall("vf_gl46_draw_dev_tilde",
+    private static final MethodHandle MH_MENU_DRAW_DEV_TILDE = downcall("vf_menu_draw_dev_tilde",
             FunctionDescriptor.ofVoid(C_INT, C_INT, C_FLOAT, C_FLOAT, C_INT, C_PTR, C_PTR));
-    private static final MethodHandle MH_GL46_SET_UI_CFG_PATH = downcall("vf_gl46_set_ui_cfg_path",
+    private static final MethodHandle MH_MENU_SET_UI_CFG_PATH = downcall("vf_menu_set_ui_cfg_path",
             FunctionDescriptor.ofVoid(C_PTR));
-    private static final MethodHandle MH_GL46_GET_FPS_LIMIT = downcall("vf_gl46_get_fps_limit",
+    private static final MethodHandle MH_MENU_GET_FPS_LIMIT = downcall("vf_menu_get_fps_limit",
             FunctionDescriptor.of(C_INT));
-    private static final MethodHandle MH_GL46_ADD_SCROLL = downcall("vf_gl46_add_scroll",
+    private static final MethodHandle MH_MENU_ADD_SCROLL = downcall("vf_menu_add_scroll",
             FunctionDescriptor.ofVoid(C_FLOAT));
-    private static final MethodHandle MH_GL46_DRAW_INVENTORY = downcall("vf_gl46_draw_inventory",
+    private static final MethodHandle MH_MENU_DRAW_INVENTORY = downcall("vf_menu_draw_inventory",
             FunctionDescriptor.ofVoid(C_INT, C_INT, C_FLOAT, C_FLOAT, C_INT, C_INT, C_INT, C_INT, C_INT, C_INT));
 
     private static final MethodHandle MH_UI_UPLOAD_DIRT_TEX = downcall("vf_ui_upload_dirt_tex",
@@ -99,6 +97,7 @@ public final class VoxelFlowNative {
     private static final MethodHandle MH_UI_UPLOAD_ICON_TEX = downcall("vf_ui_upload_icon_tex",
             FunctionDescriptor.ofVoid(C_INT, C_PTR));
 
+    /* --- Stone World Simulation & Render --- */
     private static final MethodHandle MH_STONE_INIT = downcall("vf_stone_init",
             FunctionDescriptor.ofVoid(C_SHORT, C_SHORT, C_SHORT, C_PTR));
     private static final MethodHandle MH_STONE_SET_DESTROY_STAGES = downcall("vf_stone_set_destroy_stages",
@@ -145,12 +144,10 @@ public final class VoxelFlowNative {
             FunctionDescriptor.ofVoid(C_PTR));
     private static final MethodHandle MH_STONE_GET_SEC_COUNT = downcall("vf_stone_get_sec_count",
             FunctionDescriptor.of(C_INT));
-    private static final MethodHandle MH_STONE_IS_GL_OK = downcall("vf_stone_is_gl_ok",
-            FunctionDescriptor.of(C_INT));
     private static final MethodHandle MH_STONE_GET_SELECTED = downcall("vf_stone_get_selected",
             FunctionDescriptor.of(C_INT));
     private static final MethodHandle MH_STONE_UPLOAD_TOOL_TMPL = downcall("vf_stone_upload_tool_template",
-            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+            FunctionDescriptor.ofVoid(C_INT, C_INT, C_PTR));
     private static final MethodHandle MH_STONE_UPLOAD_SKY = downcall("vf_stone_upload_sky_textures",
             FunctionDescriptor.ofVoid(C_PTR, C_PTR));
     private static final MethodHandle MH_STONE_GET_TIME_U = downcall("vf_stone_get_time_u",
@@ -166,6 +163,7 @@ public final class VoxelFlowNative {
     private static final MethodHandle MH_STONE_SET_BLUR = downcall("vf_stone_set_blur",
             FunctionDescriptor.ofVoid(C_FLOAT));
 
+    /* --- Combat & Inventory Save --- */
     private static final MethodHandle MH_DUELIST_TICK = downcall("vf_duelist_tick",
             FunctionDescriptor.ofVoid(C_FLOAT, C_FLOAT, C_FLOAT));
     private static final MethodHandle MH_INV_SAVE = downcall("vf_inv_save",
@@ -185,6 +183,11 @@ public final class VoxelFlowNative {
         catch (Throwable t) { throw new RuntimeException(t); }
     }
 
+    public static int vkUploadSpriteRgba(int layer, ByteBuffer rgbaDirect, int width, int height) {
+        try { return (int) MH_VK_UPLOAD_SPRITE_RGBA.invokeExact(layer, segOf(rgbaDirect), width, height); }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
     public static void vkEndWorldFrame() {
         try { MH_VK_END_WORLD_FRAME.invokeExact(); }
         catch (Throwable t) { throw new RuntimeException(t); }
@@ -196,7 +199,7 @@ public final class VoxelFlowNative {
     }
 
     public static String initWorld(float baseTps, int maxRewindMs) {
-        return "Java 25 FFM (Zero-JNI)";
+        return "Java 25 FFM (Zero-JNI, Pure Vulkan 1.3)";
     }
 
     public static void setTimeScale(float scale) {}
@@ -220,22 +223,8 @@ public final class VoxelFlowNative {
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static int glInitWorldRenderer(int maxFaces, int maxSections, int texSize, int texLayers) {
-        try { return (int) MH_WORLD_GL_INIT.invokeExact(texSize, texLayers); }
-        catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    public static void worldReset() {
-        try { MH_WORLD_GL_RESET.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    public static int glUploadSpriteBC1(int layer, ByteBuffer rgbaDirect, int width, int height) {
-        try { return (int) MH_GL_UPLOAD_SPRITE_BC1.invokeExact(layer, segOf(rgbaDirect), width, height); }
-        catch (Throwable t) { throw new RuntimeException(t); }
-    }
-
-    public static int gl46RenderMainMenu(int fbW, int fbH, float mx, float my, int mouseDown) {
-        try { return (int) MH_GL46_RENDER_MAIN_MENU.invokeExact(fbW, fbH, mx, my, mouseDown); }
+    public static int menuRenderMainMenu(int fbW, int fbH, float mx, float my, int mouseDown) {
+        try { return (int) MH_MENU_RENDER_MAIN_MENU.invokeExact(fbW, fbH, mx, my, mouseDown); }
         catch (Throwable t) { throw new RuntimeException(t); }
     }
 
@@ -273,9 +262,11 @@ public final class VoxelFlowNative {
     public static void stonePlace() {
         try { MH_STONE_PLACE.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
     }
+
     public static boolean stoneHasOpenContainer() {
         try { return ((int) MH_STONE_HAS_OPEN_CONTAINER.invokeExact()) != 0; } catch (Throwable t) { return false; }
     }
+
     public static void stoneCloseContainer() {
         try { MH_STONE_CLOSE_CONTAINER.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
     }
@@ -345,9 +336,9 @@ public final class VoxelFlowNative {
             float py = pos.getAtIndex(C_FLOAT, 1);
             float pz = pos.getAtIndex(C_FLOAT, 2);
             int secs = (int) MH_STONE_GET_SEC_COUNT.invokeExact();
-            int glOk = (int) MH_STONE_IS_GL_OK.invokeExact();
+            int vkOk = (int) MH_VK_IS_ACTIVE.invokeExact();
             int sel  = (int) MH_STONE_GET_SELECTED.invokeExact();
-            MH_GL46_DRAW_HUD.invokeExact(fbW, fbH, fps, px, py, pz, secs, glOk, sel);
+            MH_MENU_DRAW_HUD.invokeExact(fbW, fbH, fps, px, py, pz, secs, vkOk, sel);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
@@ -355,6 +346,7 @@ public final class VoxelFlowNative {
         try { MH_STONE_UPLOAD_TOOL_TMPL.invokeExact(toolClass, matSlot, segOf(rgba16Direct)); }
         catch (Throwable t) { throw new RuntimeException(t); }
     }
+
     public static void stoneUploadSkyTextures(ByteBuffer sunRgba32Direct, ByteBuffer moonRgba32Direct) {
         try { MH_STONE_UPLOAD_SKY.invokeExact(segOf(sunRgba32Direct), segOf(moonRgba32Direct)); }
         catch (Throwable t) { throw new RuntimeException(t); }
@@ -371,11 +363,11 @@ public final class VoxelFlowNative {
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static void gl46DrawDevTilde(int fbW, int fbH, float mx, float my, int mouseDown) {
+    public static void menuDrawDevTilde(int fbW, int fbH, float mx, float my, int mouseDown) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment uSeg = a.allocateFrom(C_FLOAT, (float) MH_STONE_GET_TIME_U.invokeExact());
             MemorySegment sSeg = a.allocateFrom(C_FLOAT, (float) MH_STONE_GET_TIME_SCALE.invokeExact());
-            MH_GL46_DRAW_DEV_TILDE.invokeExact(fbW, fbH, mx, my, mouseDown, uSeg, sSeg);
+            MH_MENU_DRAW_DEV_TILDE.invokeExact(fbW, fbH, mx, my, mouseDown, uSeg, sSeg);
             MH_STONE_SET_TIME_U.invokeExact(uSeg.get(C_FLOAT, 0));
             MH_STONE_SET_TIME_SCALE.invokeExact(sSeg.get(C_FLOAT, 0));
         } catch (Throwable t) { throw new RuntimeException(t); }
@@ -385,19 +377,19 @@ public final class VoxelFlowNative {
         try { MH_STONE_SET_BLUR.invokeExact(amount); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static void gl46SetUiCfgPath(String path) {
+    public static void menuSetUiCfgPath(String path) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment p = (path != null) ? a.allocateFrom(path) : MemorySegment.NULL;
-            MH_GL46_SET_UI_CFG_PATH.invokeExact(p);
+            MH_MENU_SET_UI_CFG_PATH.invokeExact(p);
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static int gl46GetFpsLimit() {
-        try { return (int) MH_GL46_GET_FPS_LIMIT.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
+    public static int menuGetFpsLimit() {
+        try { return (int) MH_MENU_GET_FPS_LIMIT.invokeExact(); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static void gl46AddScroll(float dy) {
-        try { MH_GL46_ADD_SCROLL.invokeExact(dy); } catch (Throwable t) { throw new RuntimeException(t); }
+    public static void menuAddScroll(float dy) {
+        try { MH_MENU_ADD_SCROLL.invokeExact(dy); } catch (Throwable t) { throw new RuntimeException(t); }
     }
 
     public static void uiUploadDirtTex(ByteBuffer rgba16Direct) {
@@ -410,8 +402,8 @@ public final class VoxelFlowNative {
         catch (Throwable t) { throw new RuntimeException(t); }
     }
 
-    public static void gl46DrawInventory(int fbW, int fbH, float mx, float my, int lmb, int rmb, int shift, int ctrl, int qEdge, int key1to9) {
-        try { MH_GL46_DRAW_INVENTORY.invokeExact(fbW, fbH, mx, my, lmb, rmb, shift, ctrl, qEdge, key1to9); }
+    public static void menuDrawInventory(int fbW, int fbH, float mx, float my, int lmb, int rmb, int shift, int ctrl, int qEdge, int key1to9) {
+        try { MH_MENU_DRAW_INVENTORY.invokeExact(fbW, fbH, mx, my, lmb, rmb, shift, ctrl, qEdge, key1to9); }
         catch (Throwable t) { throw new RuntimeException(t); }
     }
 

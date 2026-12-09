@@ -8,6 +8,10 @@ layout(std140, set = 0, binding = 9) uniform WorldUniforms {
     ivec4 u_OccOriginCount;
     vec4  u_AmbientFrame;
 };
+/* SSOT per-layer texture metadata (bit 3 = selective_emissive) */
+layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
+    uint g_tex_meta[];
+};
 
 layout(location = 0) in vec2 v_UV;
 layout(location = 1) flat in uint v_TexLayer;
@@ -27,10 +31,11 @@ void main() {
     vec3 N = normalize(v_Normal);
     float rough = clamp(v_Mat.x, 0.08, 0.98);
     float prof  = floor(v_Mat.y + 0.5);
-    /* Selective emissive on torches/lanterns/candles/campfires: flame/glass glows bright, wood/iron frame stays natural */
-    if ((prof >= 2.5) && ((v_TexLayer >= 1248u && v_TexLayer <= 1254u) || v_TexLayer == 1299u)) {
+    /* SSOT selective emissive (bit 3): flame/glass glows bright, wood/iron frame stays natural */
+    uint meta = g_tex_meta[v_TexLayer & 2047u];
+    if ((prof >= 2.5) && ((meta & 8u) != 0u)) {
         float luma = dot(albedo.rgb, vec3(0.299, 0.587, 0.114));
-        if (luma < 0.36) prof = 2.0; /* Soft-lit wood stick / iron cage instead of neon */
+        if (luma < 0.36) prof = 2.0;
     }
     float packed_mat = prof * 2.0 + rough;
     o_Albedo = vec4(albedo.rgb, v_AO);

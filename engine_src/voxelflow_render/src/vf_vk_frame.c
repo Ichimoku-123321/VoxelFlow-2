@@ -56,6 +56,15 @@ void vf_vk_upload_sky_textures(const void *sun_rgba32, const void *moon_rgba32) 
     if (moon_rgba32) vk_upload_image_layer(g_vk.moon_tex, 32, 32, 0, 1, moon_rgba32);
 }
 
+void vf_vk_upload_tex_meta(const uint32_t *meta, uint32_t count) {
+    if (!meta || count == 0u) return;
+    if (count > VF_VK_MAX_TEX_LAYERS) count = VF_VK_MAX_TEX_LAYERS;
+    memcpy(g_vk.tex_meta_cpu, meta, (size_t)count * 4u);
+    if (g_vk.world_ready && g_vk.ssbo_tex_meta_mapped) {
+        memcpy(g_vk.ssbo_tex_meta_mapped, g_vk.tex_meta_cpu, (size_t)count * 4u);
+    }
+}
+
 void vf_vk_upload_section(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
                           const void *faces, uint32_t face_offset, uint32_t face_count) {
     if (!g_vk.world_ready || sec_idx >= VF_VK_MAX_SECTIONS) return;

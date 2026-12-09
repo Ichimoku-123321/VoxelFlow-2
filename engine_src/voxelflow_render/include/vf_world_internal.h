@@ -17,9 +17,7 @@
 #include "vf_redstone.h"
 #include "vf_ui.h"
 #include "vf_task_dag.h"
-#include "vf_world_render.h"
 #include "vf_vk_backend.h"
-#include "vf_gl46.h"
 #include "vf_render.h"
 
 #include <math.h>
@@ -33,6 +31,8 @@
 #define STONE_SAVE_MAGIC    0x56465332u /* 'VFS2' */
 #define VF_TAG_RDST         0x54534452u /* 'RDST' - 8A/8B Redstone node state */
 #define VF_TAG_BABB         0x42424142u /* 'BABB' - 8B Babbage punchcards & drums */
+#define VF_TAG_FLUD         0x44554C46u /* 'FLUD' - 7/20 per-section fluid_lvl RLE */
+#define VF_TAG_TOOL         0x4C4F4F54u /* 'TOOL' - 9/20 g_tool_pool alloy instances */
 
 #define STATIC_FACE_LIMIT  VF_WORLD_MAX_FACES
 #define VF_MAX_MESH_JOBS_PER_FRAME 2048u
@@ -461,6 +461,7 @@ void     on_body_bake(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
                       float px, float py, float pz, float mass);
 uint16_t find_blk_by_name(const char *nm);
 void     upload_procedural_block(uint32_t layer, uint8_t r0, uint8_t g0, uint8_t b0, int var);
+void     resynth_all_tool_icons(void);
 
 /* vf_world_mesh.c */
 uint8_t  get_shape_conn4(int32_t wx, int32_t wy, int32_t wz, uint8_t shape_kind);

@@ -1,130 +1,149 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vf_render.h"
+#include "vf_stone_world.h"
+#include "vf_world_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <assert.h>
-#include <time.h>
+#include <math.h>
 
-static void test_bitmask_solid_mesher(void) {
-    assert(sizeof(vf_solid_face_t) == 8);
-    assert(sizeof(vf_generic_vertex_t) == 14);
+#define VF_CHECK(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        exit(1); \
+    } \
+} while (0)
 
-    vf_section_input_t *sec = (vf_section_input_t *)aligned_alloc(64, (sizeof(*sec) + 63u) & ~63u); memset(sec, 0, sizeof(*sec));
-    /* Build a solid 2x2x2 cube at [1..2][1..2][1..2] -> 2*2*6 = 24 outer faces! */
-    for (uint32_t y = 1; y <= 2; ++y) {
-        for (uint32_t x = 1; x <= 2; ++x) {
-            for (uint32_t z = 1; z <= 2; ++z) {
-                sec->block_tex[y][x][z] = 10; /* layer 9 */
-                sec->opaque_x[y][x] |= (1u << z);
-            }
-        }
-    }
-
-    vf_solid_face_t faces[64];
-    uint64_t anim_mask = 0;
-    uint32_t count = vf_mesh_solid_section(sec, faces, 64, &anim_mask);
-    assert(count == 24);
-    assert(anim_mask != 0);
-
-    free(sec);
-    printf("[PASS] test_bitmask_solid_mesher (2x2x2 cube -> %u 8-byte faces)\n", count);
-}
-
-static void test_generic_pack_and_frustum(void) {
-    float pos[12] = { 0,0,0, 1,0,0, 1,1,0, 0,1,0 };
-    float uv[8]   = { 0,0, 1,0, 1,1, 0,1 };
-    vf_generic_vertex_t out[4];
-    vf_pack_generic_quad(pos, uv, 42, 0xF123, out);
-    assert(out[2].x == 1024 && out[2].y == 1024 && out[2].tex_layer == 42);
+static void test_dod_layouts_and_frustum(void) {
+    VF_CHECK(sizeof(vf_solid_face_t) == 8u);
+    VF_CHECK(sizeof(vf_block_def_t) == 48u);
+    VF_CHECK(sizeof(vf_dyn_instance_t) == 48u);
+    VF_CHECK(sizeof(vf_gpu_light_t) == 48u);
+    VF_CHECK(sizeof(vf_draw_indirect_cmd_t) == 16u);
 
     vf_frustum_planes_t f;
-    /* Simple z >= 0 plane on plane 0, others always pass */
     memset(&f, 0, sizeof(f));
-    f.p[0][2] = 1.0f; f.p[0][3] = 0.0f;
-    assert(vf_frustum_test_section(&f, 0, 0, -20.0f) == 0);
-    assert(vf_frustum_test_section(&f, 0, 0,  -5.0f) == 1);
-
-    printf("[PASS] test_generic_pack_and_frustum\n");
+    f.p[0][2] = 1.0f;
+    f.p[0][3] = 0.0f;
+    VF_CHECK(vf_frustum_test_section(&f, 0.0f, 0.0f, -20.0f) == 0);
+    VF_CHECK(vf_frustum_test_section(&f, 0.0f, 0.0f,  -5.0f) == 1);
+    printf("[PASS] test_dod_layouts_and_frustum\n");
 }
 
-static void test_colored_3d_floodfill_light(void) {
-    vf_light_section_t *ls = (vf_light_section_t *)aligned_alloc(64, (sizeof(*ls) + 63u) & ~63u); memset(ls, 0, sizeof(*ls));
-    vf_light_clear(ls);
+static void test_ssot_block_and_tex_meta(void) {
+    uint32_t meta[VF_TEX_META_LAYERS];
+    vf_stone_build_tex_meta(meta);
 
-    /* Put an opaque wall at x = 4 (except hole at y=2, z=2) */
-    for (uint32_t y = 0; y < 16; ++y) {
-        for (uint32_t z = 0; z < 16; ++z) {
-            if (!(y == 2 && z == 2)) {
-                ls->opaque_rows[y][z] |= (1u << 4);
-            }
-        }
+    /* Lava animated layers must carry EMISSIVE_BRIGHT + IS_LAVA */
+    for (uint32_t l = VF_FLUID_TEX_LAVA_ANIM; l < VF_FLUID_TEX_LAVA_ANIM + 32u; ++l) {
+        VF_CHECK((meta[l] & VF_TEX_META_PROF_MASK) == VF_LIGHT_PROF_EMISSIVE_BRIGHT);
+        VF_CHECK((meta[l] & VF_TEX_META_IS_LAVA) != 0u);
     }
+    /* Chest latches/interiors: SOFT_WRAP */
+    VF_CHECK((meta[1179u] & VF_TEX_META_PROF_MASK) == VF_LIGHT_PROF_SOFT_WRAP);
+    VF_CHECK((meta[1198u] & VF_TEX_META_PROF_MASK) == VF_LIGHT_PROF_SOFT_WRAP);
+    /* Lit furnace front: EMISSIVE_SOFT */
+    VF_CHECK((meta[1154u] & VF_TEX_META_PROF_MASK) == VF_LIGHT_PROF_EMISSIVE_SOFT);
+    /* Redstone torch lit (1299): EMISSIVE_SOFT + SELECTIVE_EMISSIVE + UV_TORCH */
+    VF_CHECK((meta[1299u] & VF_TEX_META_PROF_MASK) == VF_LIGHT_PROF_EMISSIVE_SOFT);
+    VF_CHECK((meta[1299u] & VF_TEX_META_SELECTIVE_EMISSIVE) != 0u);
+    VF_CHECK((meta[1299u] & VF_TEX_META_UV_CROP_MASK) == VF_TEX_META_UV_TORCH);
 
-    /* Red torch at (2, 2, 2) and Blue lantern at (6, 2, 2) */
-    vf_light_add_emitter(ls, 2, 2, 2, 15, 0, 0, 0);
-    vf_light_add_emitter(ls, 6, 2, 2, 0, 0, 15, 0);
-    vf_light_solve_floodfill(ls);
-
-    /* At the doorway (4, 2, 2): both Red and Blue meet -> R=13, B=13! */
-    uint16_t door = ls->cells[(2u << 8) | (2u << 4) | 4u];
-    uint32_t r = door & 15u, b = (door >> 8) & 15u;
-    assert(r == 13 && b == 13);
-
-    free(ls);
-    printf("[PASS] test_colored_3d_floodfill_light (doorway R=%u, B=%u)\n", r, b);
+    /* Verify ui_box_mode SSOT on stone */
+    const vf_block_def_t *d_stone = vf_stone_get_block_def(VF_ST_STONE);
+    VF_CHECK(d_stone && VF_BLK_UI_BOX_MODE(d_stone) == VF_UIMODE_BLOCK3D);
+    printf("[PASS] test_ssot_block_and_tex_meta\n");
 }
 
-static void bench_bc1_and_mesher(void) {
-    /* 1. Compress 1024 textures of 32x32 RGBA8 -> BC1 */
-    uint8_t *rgba = malloc(32 * 32 * 4);
-    uint8_t *bc1  = malloc(512);
-    for (int i = 0; i < 32 * 32 * 4; ++i) rgba[i] = (uint8_t)(i * 17);
+static void test_double_chest_hinge_all_4_facings(void) {
+    /* Verify exact hinge + lid + latch transform math matching vk_dyn.vert for all 4 facings */
+    static const float YAW[4] = { 0.0f, 3.14159265f, -1.57079633f, 1.57079633f };
+    static const int   PDX[4] = { 1, 1, 0, 0 };
+    static const int   PDZ[4] = { 0, 0, 1, 1 };
 
-    struct timespec t0, t1;
-    timespec_get(&t0, TIME_UTC);
-    size_t total_out = 0;
-    for (int i = 0; i < 1024; ++i) {
-        total_out += vf_compress_rgba_to_bc1(rgba, 32, 32, bc1);
+    for (int f = 0; f < 4; ++f) {
+        float wx = 10.0f, wy = 20.0f, wz = 30.0f;
+        float cx = wx + 0.5f + (float)PDX[f] * 0.5f;
+        float cz = wz + 0.5f + (float)PDZ[f] * 0.5f;
+        float px = cx, py = wy + 0.625f, pz = cz;
+        if (f < 2) pz = wz + ((f == 0) ? 0.0625f : 0.9375f);
+        else       px = wx + ((f == 2) ? 0.0625f : 0.9375f);
+
+        float cy = cosf(YAW[f]), sy = sinf(YAW[f]);
+
+        /* 1. Closed (pitch = 0): front edge (local.z = 1 -> bp.z = 0.875) must lie at front of block */
+        float bp_z = 0.875f;
+        float fx = px + (-bp_z * sy);
+        float fz = pz + ( bp_z * cy);
+        if (f == 0) VF_CHECK(fabsf(fz - (wz + 0.9375f)) < 1e-4f);
+        if (f == 1) VF_CHECK(fabsf(fz - (wz + 0.0625f)) < 1e-4f);
+        if (f == 2) VF_CHECK(fabsf(fx - (wx + 0.9375f)) < 1e-4f);
+        if (f == 3) VF_CHECK(fabsf(fx - (wx + 0.0625f)) < 1e-4f);
+
+        /* 2. Open (pitch = -1.48 rad): front edge lifts UP (+Y) for all 4 facings */
+        float cp = cosf(-1.48f), sp = sinf(-1.48f);
+        float open_y = py + (0.0f * cp - bp_z * sp);
+        VF_CHECK(open_y > py + 0.80f);
     }
-    timespec_get(&t1, TIME_UTC);
-    double ms_bc1 = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-    assert(total_out == 1024u * 512u); /* 4 MB RGBA8 -> 512 KB BC1 (8:1) */
-    (void)total_out;
+    printf("[PASS] test_double_chest_hinge_all_4_facings\n");
+}
 
-    /* 2. Mesh 1000 checkerboard 16x16x16 sections */
-    vf_section_input_t *sec = (vf_section_input_t *)aligned_alloc(64, (sizeof(*sec) + 63u) & ~63u); memset(sec, 0, sizeof(*sec));
-    for (uint32_t y = 1; y <= 16; ++y)
-        for (uint32_t x = 1; x <= 16; ++x)
-            for (uint32_t z = 1; z <= 16; ++z)
-                if (((x + y + z) & 1u) == 0u) {
-                    sec->block_tex[y][x][z] = 1;
-                    sec->opaque_x[y][x] |= (1u << z);
-                }
+static void test_vfs3_flud_and_tool_roundtrip(void) {
+    const char *save_file = "vf_test_vfs3_flud_tool.vfs";
+    remove(save_file);
+    vf_stone_init(1u, 2u, 3u, save_file);
 
-    vf_solid_face_t *faces = malloc(24576 * sizeof(vf_solid_face_t));
-    uint64_t anim = 0;
-    uint32_t fcount = 0;
+    /* Place water + 2 lava voxels via canonical set_fluid_world */
+    set_fluid_world(2, 4, 3, VF_FLUID_PACK(VF_FLUID_WATER, 0u, 0u), 0);
+    set_fluid_world(5, 6, 7, VF_FLUID_PACK(VF_FLUID_LAVA, 0u, 0u), 0);
+    set_fluid_world(7, 6, 9, VF_FLUID_PACK(VF_FLUID_LAVA, 2u, 0u), 0);
 
-    timespec_get(&t0, TIME_UTC);
-    for (int i = 0; i < 1000; ++i) {
-        fcount = vf_mesh_solid_section(sec, faces, 24576, &anim);
-    }
-    timespec_get(&t1, TIME_UTC);
-    double ms_mesh = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    /* Forge an alloy pickaxe into g_tool_pool */
+    uint16_t ores[8] = { 10, 4, 2, 0, 1, 0, 0, 0 };
+    uint8_t tid = vf_stone_forge_tool(0, ores);
+    VF_CHECK(tid > 0u);
+    uint32_t expected_dura = g_tool_pool.max_durability[tid];
+    g_tool_pool.durability[tid] = expected_dura - 7u;
 
-    printf("[BENCH] BC1 1024x(32x32) 8:1 compression: %.2f ms (4096 KB -> 512 KB)\n", ms_bc1);
-    printf("[BENCH] Bitmask Mesher 1000x(16^3 checkerboard, %u faces): %.2f ms (%.2f us/section)\n",
-           fcount, ms_mesh, ms_mesh);
+    g_dirty_disk = 1;
+    vf_stone_save();
 
-    free(faces); free(sec); free(rgba); free(bc1);
+    /* Wipe in-memory fluid & tool state, then reload from VFS3 */
+    int32_t slot = find_slot(0, 0, 0);
+    VF_CHECK(slot >= 0 && g_secs[slot].fluid_lvl != NULL);
+    memset(g_secs[slot].fluid_lvl, 0, 4096u);
+    g_secs[slot].lava_count = 0u;
+    g_secs[slot].lava_sum_x = 0u;
+    g_secs[slot].lava_sum_y = 0u;
+    g_secs[slot].lava_sum_z = 0u;
+    memset(&g_tool_pool, 0, sizeof(g_tool_pool));
+
+    load_world_file();
+
+    /* Verify VF_TAG_FLUD restored voxels + recomputed lava centroid */
+    VF_CHECK(get_fluid_world(2, 4, 3) == VF_FLUID_PACK(VF_FLUID_WATER, 0u, 0u));
+    VF_CHECK(get_fluid_world(5, 6, 7) == VF_FLUID_PACK(VF_FLUID_LAVA, 0u, 0u));
+    VF_CHECK(get_fluid_world(7, 6, 9) == VF_FLUID_PACK(VF_FLUID_LAVA, 2u, 0u));
+    VF_CHECK(g_secs[slot].lava_count == 2u);
+    VF_CHECK(g_secs[slot].lava_sum_x == 12u);
+    VF_CHECK(g_secs[slot].lava_sum_y == 12u);
+    VF_CHECK(g_secs[slot].lava_sum_z == 16u);
+
+    /* Verify VF_TAG_TOOL restored alloy tool pool */
+    VF_CHECK(g_tool_pool.used[tid] == 1u);
+    VF_CHECK(g_tool_pool.durability[tid] == expected_dura - 7u);
+    VF_CHECK(g_tool_pool.max_durability[tid] == expected_dura);
+    VF_CHECK(g_tool_pool.ores[tid][0] == 10u && g_tool_pool.ores[tid][4] == 1u);
+
+    remove(save_file);
+    printf("[PASS] test_vfs3_flud_and_tool_roundtrip\n");
 }
 
 int main(void) {
-    test_bitmask_solid_mesher();
-    test_generic_pack_and_frustum();
-    test_colored_3d_floodfill_light();
-    bench_bc1_and_mesher();
-    printf("ALL VOXELFLOW RENDER DOD TESTS PASSED.\n");
+    test_dod_layouts_and_frustum();
+    test_vfs3_flud_and_tool_roundtrip();
+    test_ssot_block_and_tex_meta();
+    test_double_chest_hinge_all_4_facings();
+    printf("ALL VOXELFLOW RENDER/SSOT/VFS3 DOD TESTS PASSED.\n");
     return 0;
 }

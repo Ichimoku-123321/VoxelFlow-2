@@ -437,7 +437,7 @@ void bb_ensure_procedural_textures(void) {
     uint8_t rgba16[16u * 16u * 4u];
     for (uint32_t layer = VF_RS8B_TEX_BASE; layer < VF_RS8B_TEX_BASE + 16u; ++layer) {
         vf_bb_gen_tex16(layer, rgba16);
-        vf_world_gl_upload_sprite_bc1(layer, rgba16, 16u, 16u);
+        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
         vf_ui_upload_icon_tex(layer, rgba16);
     }
     g_bb_tex_uploaded = 1;

@@ -756,6 +756,8 @@ void vf_vk_shutdown(void) {
     if (g_vk.bloom_sampler)     g_vk.vkDestroySampler(g_vk.device, g_vk.bloom_sampler, NULL);
     if (g_vk.ssbo_exposure)     g_vk.vkDestroyBuffer(g_vk.device, g_vk.ssbo_exposure, NULL);
     if (g_vk.ssbo_exposure_mem) g_vk.vkFreeMemory(g_vk.device, g_vk.ssbo_exposure_mem, NULL);
+    if (g_vk.ssbo_tex_meta)     g_vk.vkDestroyBuffer(g_vk.device, g_vk.ssbo_tex_meta, NULL);
+    if (g_vk.ssbo_tex_meta_mem) g_vk.vkFreeMemory(g_vk.device, g_vk.ssbo_tex_meta_mem, NULL);
     if (g_vk.gbuf_sampler)      g_vk.vkDestroySampler(g_vk.device, g_vk.gbuf_sampler, NULL);
     if (g_vk.w_pipe_layout)  g_vk.vkDestroyPipelineLayout(g_vk.device, g_vk.w_pipe_layout, NULL);
     if (g_vk.w_dpool)        g_vk.vkDestroyDescriptorPool(g_vk.device, g_vk.w_dpool, NULL);

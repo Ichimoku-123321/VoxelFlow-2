@@ -29,6 +29,7 @@ int  vf_vk_render_ui(int fb_w, int fb_h, const float clear_rgb[3],
 /* 3D World Vulkan 1.3 Pipeline */
 int  vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers);
 int  vf_vk_upload_sprite_rgba(uint32_t layer, const void *rgba, uint32_t w, uint32_t h);
+void vf_vk_upload_tex_meta(const uint32_t *meta, uint32_t count);
 void vf_vk_upload_sky_textures(const void *sun_rgba32, const void *moon_rgba32);
 void vf_vk_upload_section(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
                           const void *faces, uint32_t face_offset, uint32_t face_count);

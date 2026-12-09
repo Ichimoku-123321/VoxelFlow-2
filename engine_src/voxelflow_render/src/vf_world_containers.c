@@ -71,6 +71,7 @@ void chest_promote_lid(int32_t wx, int32_t wy, int32_t wz, uint8_t facing, uint8
         if (g_chest_anims[i].active &&
             g_chest_anims[i].wx == wx && g_chest_anims[i].wy == wy && g_chest_anims[i].wz == wz) {
             g_chest_anims[i].target      = target_angle;
+            g_chest_anims[i].facing      = facing & 3u;
             g_chest_anims[i].conn4       = conn4;
             g_chest_anims[i].render_mode = render_mode;
             g_chest_anims[i].partner_dx  = pdx;

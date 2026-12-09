@@ -115,8 +115,14 @@ typedef struct vf_block_def {
     uint8_t  category;       /* VF_CAT_* */
     uint16_t max_stack_shift; /* Power-of-2 stack cap: 1<<shift (0=1, 4=16, 6=64) */
     uint32_t flags;          /* VF_BLK_F_* bitflags */
-    uint32_t _pad1;
+    uint32_t ssot_flags;     /* byte0=light_profile, byte1=ui_box_mode, byte2=tex_meta_flags (compatible with 0u pad init) */
 } vf_block_def_t;
+
+#define VF_BLK_LIGHT_PROF(d)  ((uint8_t)((d)->ssot_flags & 0xFFu))
+#define VF_BLK_UI_BOX_MODE(d) ((uint8_t)(((d)->ssot_flags >> 8u) & 0xFFu))
+#define VF_BLK_TEX_META(d)    ((uint8_t)(((d)->ssot_flags >> 16u) & 0xFFu))
+#define VF_BLK_PACK_SSOT(lp, um, tm) \
+    (((uint32_t)(lp) & 0xFFu) | (((uint32_t)(um) & 0xFFu) << 8u) | (((uint32_t)(tm) & 0xFFu) << 16u))
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(vf_block_def_t) == 48, "vf_block_def_t must be 48 bytes");
@@ -127,6 +133,8 @@ int         vf_stone_get_block_count(void);
 const char *vf_stone_get_block_name(uint16_t blk_id);
 int         vf_stone_get_pantry_tex_count(void);
 const char *vf_stone_get_pantry_tex_path(int idx);
+void        vf_stone_build_tex_meta(uint32_t out_meta[2048]);
+void        vf_stone_sync_tex_meta(void);
 
 void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, const char *save_path);
 void vf_stone_set_destroy_stages(const int32_t stages10[10]);

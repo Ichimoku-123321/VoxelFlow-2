@@ -172,6 +172,63 @@ void vf_stone_save(void) {
         fwrite(&g_bb_drums, sizeof(g_bb_drums), 1u, f);
     }
 
+    /* Chunk 8: FLUD (7/20 per-section fluid_lvl RLE: uint16_t pair = (run8 << 8) | fval8) */
+    uint32_t flud_secs = 0u;
+    for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
+        if (!g_secs[i].fluid_lvl) continue;
+        int any = 0;
+        for (uint32_t k = 0u; k < 4096u; ++k) {
+            if (g_secs[i].fluid_lvl[k] != 0u) { any = 1; break; }
+        }
+        if (any) flud_secs++;
+    }
+    if (flud_secs > 0u) {
+        uint32_t fhdr[2] = { VF_TAG_FLUD, 0u };
+        long fhdr_pos = ftell(f);
+        fwrite(fhdr, sizeof(uint32_t), 2u, f);
+        long fbody_start = ftell(f);
+        fwrite(&flud_secs, sizeof(uint32_t), 1u, f);
+        uint16_t frle[4096];
+        for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
+            const uint8_t *fl = g_secs[i].fluid_lvl;
+            if (!fl) continue;
+            int any = 0;
+            for (uint32_t k = 0u; k < 4096u; ++k) if (fl[k] != 0u) { any = 1; break; }
+            if (!any) continue;
+            int32_t coords[3] = { g_secs[i].sx, g_secs[i].sy, g_secs[i].sz };
+            fwrite(coords, sizeof(int32_t), 3u, f);
+            uint32_t pairs = 0u, pos = 0u;
+            while (pos < 4096u) {
+                uint8_t val = fl[pos];
+                uint32_t run = 1u;
+                while (pos + run < 4096u && fl[pos + run] == val && run < 255u) run++;
+                frle[pairs++] = (uint16_t)((run << 8u) | (uint32_t)val);
+                pos += run;
+            }
+            fwrite(&pairs, sizeof(uint32_t), 1u, f);
+            fwrite(frle, sizeof(uint16_t), pairs, f);
+        }
+        long fend = ftell(f);
+        uint32_t flen = (uint32_t)(fend - fbody_start);
+        fseek(f, fhdr_pos + (long)sizeof(uint32_t), SEEK_SET);
+        fwrite(&flen, sizeof(uint32_t), 1u, f);
+        fseek(f, fend, SEEK_SET);
+    }
+
+    /* Chunk 9: TOOL (9/20 g_tool_pool alloy instances + next_alloc cursor) */
+    uint32_t tool_used = 0u;
+    for (uint32_t i = 1u; i < VF_TOOL_POOL_CAP; ++i) {
+        if (g_tool_pool.used[i]) { tool_used = 1u; break; }
+    }
+    if (tool_used) {
+        uint32_t tlen = (uint32_t)(sizeof(g_tool_pool) + 4u);
+        uint32_t thdr_w[2] = { VF_TAG_TOOL, tlen };
+        uint32_t next_alloc32 = (uint32_t)g_tool_next_alloc;
+        fwrite(thdr_w, sizeof(uint32_t), 2u, f);
+        fwrite(&g_tool_pool, sizeof(g_tool_pool), 1u, f);
+        fwrite(&next_alloc32, sizeof(uint32_t), 1u, f);
+    }
+
     /* Sentinel: END! */
     vf_tlv_write_chunk(f, VF_TAG_END, NULL, 0u);
 
@@ -182,8 +239,8 @@ void vf_stone_save(void) {
     }
     rename(tmp_path, g_save_path);
     g_dirty_disk = 0;
-    printf("[VoxelFlow][Save] Saved VFS3 TLV (%u secs, %u conts, %u shulkers, %u rs, babb=%u) -> %s\n",
-           mod_cnt, cont_cnt, bag_cnt, rs_cnt, bb_used, g_save_path);
+    printf("[VoxelFlow][Save] Saved VFS3 TLV (%u secs, %u conts, %u shulkers, %u rs, babb=%u, flud=%u, tool=%u) -> %s\n",
+           mod_cnt, cont_cnt, bag_cnt, rs_cnt, bb_used, flud_secs, tool_used, g_save_path);
     fflush(stdout);
 }
 
@@ -331,6 +388,60 @@ void load_world_file(void) {
                 if (fread(&g_bb_cards, sizeof(g_bb_cards), 1u, f) == 1u &&
                     fread(&g_bb_drums, sizeof(g_bb_drums), 1u, f) == 1u) {
                     has_babb = 1;
+                }
+            } else if (tag == VF_TAG_FLUD && len >= sizeof(uint32_t)) {
+                uint32_t flud_secs = 0u;
+                uint16_t frle[4096];
+                if (fread(&flud_secs, sizeof(uint32_t), 1u, f) == 1u) {
+                    for (uint32_t i = 0u; i < flud_secs; ++i) {
+                        int32_t coords[3];
+                        uint32_t pairs = 0u;
+                        if (fread(coords, sizeof(int32_t), 3u, f) != 3u) break;
+                        if (fread(&pairs, sizeof(uint32_t), 1u, f) != 1u || pairs > 4096u) break;
+                        if (fread(frle, sizeof(uint16_t), pairs, f) != pairs) break;
+                        int32_t s = get_or_alloc_slot(coords[0], coords[1], coords[2]);
+                        if (s < 0) continue;
+                        stone_sec_t *sec = &g_secs[s];
+                        if (!sec->fluid_lvl) sec->fluid_lvl = (uint8_t *)calloc(4096u, 1u);
+                        if (!sec->fluid_lvl) continue;
+                        sec->lava_count = 0u;
+                        sec->lava_sum_x = 0u;
+                        sec->lava_sum_y = 0u;
+                        sec->lava_sum_z = 0u;
+                        int32_t bx0 = coords[0] * 16, by0 = coords[1] * 16, bz0 = coords[2] * 16;
+                        uint32_t pos = 0u;
+                        for (uint32_t p = 0u; p < pairs && pos < 4096u; ++p) {
+                            uint32_t run = (uint32_t)(frle[p] >> 8u);
+                            uint8_t  val = (uint8_t)(frle[p] & 0xFFu);
+                            for (uint32_t k = 0u; k < run && pos < 4096u; ++k) {
+                                sec->fluid_lvl[pos] = val;
+                                if (val != 0u) {
+                                    uint32_t lx = pos & 15u, lz = (pos >> 4u) & 15u, ly = (pos >> 8u) & 15u;
+                                    if (VF_FLUID_TYPE(val) == VF_FLUID_LAVA) {
+                                        sec->lava_count++;
+                                        sec->lava_sum_x += lx;
+                                        sec->lava_sum_y += ly;
+                                        sec->lava_sum_z += lz;
+                                    }
+                                    wake_fluid_voxel(bx0 + (int32_t)lx, by0 + (int32_t)ly, bz0 + (int32_t)lz, 0);
+                                }
+                                pos++;
+                            }
+                        }
+                        sec->modified   = 1;
+                        sec->dirty_mesh = 1;
+                    }
+                }
+            } else if (tag == VF_TAG_TOOL && len >= sizeof(g_tool_pool)) {
+                if (fread(&g_tool_pool, sizeof(g_tool_pool), 1u, f) == 1u) {
+                    if (len >= sizeof(g_tool_pool) + 4u) {
+                        uint32_t next_alloc32 = 1u;
+                        if (fread(&next_alloc32, sizeof(uint32_t), 1u, f) == 1u &&
+                            next_alloc32 >= 1u && next_alloc32 < VF_TOOL_POOL_CAP) {
+                            g_tool_next_alloc = (uint8_t)next_alloc32;
+                        }
+                    }
+                    resynth_all_tool_icons();
                 }
             }
             /* Forward-compatible seek: cleanly skips any unknown future chunk or trailing bytes */

@@ -317,6 +317,10 @@ int vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers) {
     if (vk_create_buffer((VkDeviceSize)VF_VK_MAX_SECTIONS * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                          &g_vk.ssbo_origins, &g_vk.ssbo_origins_mem, &g_vk.ssbo_origins_mapped) != 0) return -1;
+    if (vk_create_buffer((VkDeviceSize)VF_VK_MAX_TEX_LAYERS * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                         &g_vk.ssbo_tex_meta, &g_vk.ssbo_tex_meta_mem, &g_vk.ssbo_tex_meta_mapped) != 0) return -1;
+    memcpy(g_vk.ssbo_tex_meta_mapped, g_vk.tex_meta_cpu, (size_t)VF_VK_MAX_TEX_LAYERS * 4u);
     g_vk.occ_cpu_words = (uint32_t *)calloc(1u, VF_VK_OCC_BYTES);
     if (!g_vk.occ_cpu_words) return -1;
     for (uint32_t f = 0; f < VF_VK_FRAMES_IN_FLIGHT; ++f) {
@@ -450,7 +454,7 @@ int vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers) {
     };
     if (g_vk.vkCreateSampler(g_vk.device, &bsci, NULL, &g_vk.bloom_sampler) != VK_SUCCESS) return -1;
 
-    VkDescriptorSetLayoutBinding wb[13] = {0};
+    VkDescriptorSetLayoutBinding wb[14] = {0};
     wb[0]  = (VkDescriptorSetLayoutBinding){ 0,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
     wb[1]  = (VkDescriptorSetLayoutBinding){ 1,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
     wb[2]  = (VkDescriptorSetLayoutBinding){ 2,  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, NULL };
@@ -464,15 +468,16 @@ int vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers) {
     wb[10] = (VkDescriptorSetLayoutBinding){ 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
     wb[11] = (VkDescriptorSetLayoutBinding){ 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
     wb[12] = (VkDescriptorSetLayoutBinding){ 12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL };
+    wb[13] = (VkDescriptorSetLayoutBinding){ 13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
 
     VkDescriptorSetLayoutCreateInfo dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .bindingCount = 13, .pBindings = wb
+        .bindingCount = 14, .pBindings = wb
     };
     if (g_vk.vkCreateDescriptorSetLayout(g_vk.device, &dslci, NULL, &g_vk.w_dsl) != VK_SUCCESS) return -1;
 
     VkDescriptorPoolSize psizes[3] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         8u * VF_VK_FRAMES_IN_FLIGHT },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         9u * VF_VK_FRAMES_IN_FLIGHT },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4u * VF_VK_FRAMES_IN_FLIGHT },
         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         1u * VF_VK_FRAMES_IN_FLIGHT }
     };
@@ -527,8 +532,9 @@ int vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers) {
         VkDescriptorBufferInfo bi_flora  = { g_vk.ssbo_flora[f],       0, (VkDeviceSize)VF_VK_MAX_FLORA * 8u };
         VkDescriptorBufferInfo bi_ffield = { g_vk.ssbo_flora_field[f], 0, 17u * 16u };
         VkDescriptorImageInfo  ii_fp     = { g_vk.fp_sampler, g_vk.fp_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorBufferInfo bi_tmeta  = { g_vk.ssbo_tex_meta, 0, (VkDeviceSize)VF_VK_MAX_TEX_LAYERS * 4u };
 
-        VkWriteDescriptorSet wr[13] = {0};
+        VkWriteDescriptorSet wr[14] = {0};
         wr[0]  = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 0,  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_faces };
         wr[1]  = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 1,  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_origins };
         wr[2]  = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 2,  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_occ };
@@ -542,7 +548,8 @@ int vf_vk_world_init(uint32_t tex_size, uint32_t tex_layers) {
         wr[10] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 10, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_flora };
         wr[11] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 11, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_ffield };
         wr[12] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 12, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii_fp };
-        g_vk.vkUpdateDescriptorSets(g_vk.device, 13, wr, 0, NULL);
+        wr[13] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_vk.w_dsets[f], .dstBinding = 13, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi_tmeta };
+        g_vk.vkUpdateDescriptorSets(g_vk.device, 14, wr, 0, NULL);
     }
 
     VkPushConstantRange pcr = { VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(vf_vk_sky_push_t) };
