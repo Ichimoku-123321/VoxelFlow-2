@@ -226,6 +226,7 @@ void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int dow
                                  get_world_friction, on_world_impact, on_body_bake);
         step_fluid_physics(jump_up, is_fly);
         rs_step_world();
+        vf_body_step_all(TICK_DT);
 
         /* Shift-sneak edge clamp checked against real sub-boxes (not occ_mask!) */
         if (sneaking && was_grounded && !jump_up) {

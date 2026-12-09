@@ -1,5 +1,4 @@
 #include "vf_vk_internal.h"
-#include "vf_cmd.h"
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
@@ -730,7 +729,6 @@ void vf_vk_wait_idle(void) {
 }
 
 void vf_vk_shutdown(void) {
-    vf_cmd_shutdown();
     if (!g_vk.initialized) return;
     g_vk.vkDeviceWaitIdle(g_vk.device);
     vk_destroy_swapchain();
@@ -760,6 +758,10 @@ void vf_vk_shutdown(void) {
     if (g_vk.ssbo_exposure_mem) g_vk.vkFreeMemory(g_vk.device, g_vk.ssbo_exposure_mem, NULL);
     if (g_vk.ssbo_tex_meta)     g_vk.vkDestroyBuffer(g_vk.device, g_vk.ssbo_tex_meta, NULL);
     if (g_vk.ssbo_tex_meta_mem) g_vk.vkFreeMemory(g_vk.device, g_vk.ssbo_tex_meta_mem, NULL);
+    for (uint32_t f = 0; f < VF_VK_FRAMES_IN_FLIGHT; ++f) {
+        if (g_vk.ssbo_bodies[f])     g_vk.vkDestroyBuffer(g_vk.device, g_vk.ssbo_bodies[f], NULL);
+        if (g_vk.ssbo_bodies_mem[f]) g_vk.vkFreeMemory(g_vk.device, g_vk.ssbo_bodies_mem[f], NULL);
+    }
     if (g_vk.gbuf_sampler)      g_vk.vkDestroySampler(g_vk.device, g_vk.gbuf_sampler, NULL);
     if (g_vk.w_pipe_layout)  g_vk.vkDestroyPipelineLayout(g_vk.device, g_vk.w_pipe_layout, NULL);
     if (g_vk.w_dpool)        g_vk.vkDestroyDescriptorPool(g_vk.device, g_vk.w_dpool, NULL);

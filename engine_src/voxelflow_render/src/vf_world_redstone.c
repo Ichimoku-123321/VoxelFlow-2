@@ -27,7 +27,9 @@ const vf_rs_rt_spec_t VF_RS_RT_SPECS[VF_RS_RT_COUNT] = {
     { "redstone_reg",         VF_RS8B_TEX_REG,      VF_RS8B_TEX_REG,      VF_RS_KIND_REG,  0u },
     { "redstone_alu",         VF_RS8B_TEX_ALU_BASE, VF_RS8B_TEX_ALU_BASE, VF_RS_KIND_ALU,  0u },
     { "babbage_drum",         VF_RS8B_TEX_DRUM_SIDE,VF_RS8B_TEX_DRUM_TOP, VF_RS_KIND_DRUM, 1u },
-    { "punch_card",           VF_RS8B_TEX_PUNCHCARD,VF_RS8B_TEX_PUNCHCARD,VF_RS_KIND_NONE, 0u }
+    { "punch_card",           VF_RS8B_TEX_PUNCHCARD,VF_RS8B_TEX_PUNCHCARD,VF_RS_KIND_NONE,   0u },
+    { "subspace_anchor",      VF_RS8B_TEX_ANCHOR,   VF_RS8B_TEX_ANCHOR,   VF_RS_KIND_ANCHOR, 1u },
+    { "hinge_360",            VF_RS8B_TEX_HINGE,    VF_RS8B_TEX_HINGE,    VF_RS_KIND_HINGE,  1u }
 };
 
 
@@ -433,16 +435,45 @@ void bb_ensure_procedural_textures(void) {
         vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
         vf_ui_upload_icon_tex(layer, rgba16);
     }
+    /* Procedural 16x16 textures for subspace_anchor (1352) & hinge_360 (1353) — steel/titanium + cyan/gold axis markers */
+    for (int kind = 0; kind < 2; ++kind) {
+        uint32_t layer = (kind == 0) ? VF_RS8B_TEX_ANCHOR : VF_RS8B_TEX_HINGE;
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                uint8_t *px = &rgba16[(y * 16 + x) * 4];
+                int border = (x == 0 || y == 0 || x == 15 || y == 15);
+                int cross  = (x == 7 || x == 8 || y == 7 || y == 8);
+                int core   = (x >= 5 && x <= 10 && y >= 5 && y <= 10);
+                if (kind == 0) { /* subspace_anchor: dark steel frame + cyan core + top arrow */
+                    px[0] = border ? 48u : (core ? 40u : (cross ? 90u : 68u));
+                    px[1] = border ? 56u : (core ? 210u : (cross ? 140u : 76u));
+                    px[2] = border ? 70u : (core ? 245u : (cross ? 175u : 92u));
+                    if (y >= 2 && y <= 4 && (x == 7 || x == 8)) { px[0] = 240u; px[1] = 210u; px[2] = 64u; }
+                } else { /* hinge_360: brushed steel + gold rotation ring + center axle */
+                    int dx = x - 7, dy = y - 7;
+                    int r2 = dx * dx + dy * dy;
+                    int ring = (r2 >= 18 && r2 <= 30);
+                    int axle = (r2 <= 4);
+                    px[0] = border ? 54u : (axle ? 36u : (ring ? 235u : 86u));
+                    px[1] = border ? 58u : (axle ? 190u : (ring ? 185u : 92u));
+                    px[2] = border ? 66u : (axle ? 235u : (ring ? 48u : 102u));
+                }
+                px[3] = 255u;
+            }
+        }
+        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        vf_ui_upload_icon_tex(layer, rgba16);
+    }
     g_bb_tex_uploaded = 1;
 }
 
 
-void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
+void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
     uint16_t bid  = VF_CELL_ID(cell);
     uint8_t  meta = VF_CELL_META(cell);
     uint8_t  rk   = rs_kind_for_block(bid);
     uint8_t  param = (rk == VF_RS_KIND_REPEATER) ? 1u : 0u;
-    uint16_t prev_id = vf_rs_find(&g_rs, 0u, wx, wy, wz);
+    uint16_t prev_id = vf_rs_find(&g_rs, body_id, wx, wy, wz);
     if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_DRUM && rk != VF_RS_KIND_DRUM) {
         uint8_t d = g_rs.drum_id[prev_id];
         if (d < VF_BB_MAX_DRUMS) {
@@ -452,7 +483,10 @@ void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
             if (g_open_drum == (int)d) g_open_drum = -1;
         }
     }
-    uint16_t nid = vf_rs_set_node(&g_rs, 0u, wx, wy, wz, rk, meta & 7u, param);
+    if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_HINGE && rk != VF_RS_KIND_HINGE) {
+        vf_body_detach_hinge_node(prev_id);
+    }
+    uint16_t nid = vf_rs_set_node(&g_rs, body_id, wx, wy, wz, rk, meta & 7u, param);
     if (nid != VF_RS_NONE && rk == VF_RS_KIND_DRUM && g_rs.drum_id[nid] == 0xFFu) {
         uint8_t d = vf_bb_drum_alloc(&g_bb_drums, nid);
         g_rs.drum_id[nid] = d;
@@ -464,10 +498,13 @@ void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
             }
         }
     }
+    if (nid != VF_RS_NONE && rk == VF_RS_KIND_HINGE && prev_id != nid) {
+        (void)vf_body_attach_hinge(body_id, wx, wy, wz, meta & 7u, nid);
+    }
 
     /* Notify adjacent Observers looking at (wx, wy, wz) -> 2-tick pulse 15 */
     for (int d = 0; d < 6; ++d) {
-        uint16_t oid = vf_rs_find(&g_rs, 0u, wx + VF_RS_DX[d], wy + VF_RS_DY[d], wz + VF_RS_DZ[d]);
+        uint16_t oid = vf_rs_find(&g_rs, body_id, wx + VF_RS_DX[d], wy + VF_RS_DY[d], wz + VF_RS_DZ[d]);
         if (oid != VF_RS_NONE && g_rs.kind[oid] == VF_RS_KIND_OBSERVER && g_rs.facing[oid] == (uint8_t)d) {
             g_rs.net_val[oid] = 15u;
             g_rs.state[oid]   = 15u;
@@ -477,6 +514,10 @@ void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
     }
 }
 
+
+void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
+    rs_sync_block_at_body(0u, wx, wy, wz, cell);
+}
 
 void rs_step_world(void) {
     bb_ensure_procedural_textures();

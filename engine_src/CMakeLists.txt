@@ -40,6 +40,7 @@ set(VF_COMMON_SOURCES
     voxelflow_render/src/vf_world_inv.c
     voxelflow_render/src/vf_world_interact.c
     voxelflow_render/src/vf_world_save.c
+    voxelflow_render/src/vf_world_body.c
     voxelflow_render/src/vf_cmd_io.c
     voxelflow_render/src/vf_cmd_exec.c
     voxelflow_render/src/vf_phys_avx1.c
@@ -110,6 +111,9 @@ target_link_libraries(vf_redstone_tool_tests PRIVATE voxelflow)
 add_executable(vf_cmd_tests voxelflow_render/tests/test_cmd.c)
 target_link_libraries(vf_cmd_tests PRIVATE voxelflow)
 
+add_executable(vf_subspace_tests voxelflow_render/tests/test_subspace.c)
+target_link_libraries(vf_subspace_tests PRIVATE voxelflow)
+
 add_executable(vf_almighty_tests voxelflow_almighty/tests/test_almighty.c)
 target_link_libraries(vf_almighty_tests PRIVATE voxelflow)
 
@@ -120,7 +124,7 @@ add_executable(vf_commander_tests voxelflow_ai/tests/test_commander.c)
 target_link_libraries(vf_commander_tests PRIVATE voxelflow)
 
 if(NOT MSVC)
-    foreach(tgt vf_horde_10k vf_world_nav_tests vf_render_tests vf_redstone_tool_tests vf_cmd_tests vf_almighty_tests vf_ai_train vf_commander_tests)
+    foreach(tgt vf_horde_10k vf_world_nav_tests vf_render_tests vf_redstone_tool_tests vf_cmd_tests vf_subspace_tests vf_almighty_tests vf_ai_train vf_commander_tests)
         target_link_libraries(${tgt} PRIVATE m ${CMAKE_DL_LIBS})
         target_compile_options(${tgt} PRIVATE -O3 -UNDEBUG -Wall -Wextra -Werror)
     endforeach()
@@ -134,4 +138,5 @@ add_test(NAME world_nav_test        COMMAND vf_world_nav_tests)
 add_test(NAME render_dod_test       COMMAND vf_render_tests)
 add_test(NAME redstone_tool_test    COMMAND vf_redstone_tool_tests)
 add_test(NAME cmd_engine_test       COMMAND vf_cmd_tests)
+add_test(NAME subspace_6dof_test    COMMAND vf_subspace_tests)
 add_test(NAME almighty_alife_test   COMMAND vf_almighty_tests)

@@ -38,7 +38,12 @@ void main() {
         if (luma < 0.36) prof = 2.0;
     }
     float packed_mat = prof * 2.0 + rough;
-    o_Albedo = vec4(albedo.rgb, v_AO);
+    if (v_AO < 0.0) {
+        albedo.rgb *= -v_AO;
+        o_Albedo = vec4(albedo.rgb, 1.0);
+    } else {
+        o_Albedo = vec4(albedo.rgb, v_AO);
+    }
     o_Normal = vec4(N * 0.5 + 0.5, 1.0);
     o_RelPos = vec4(v_WorldPos - u_CamPos.xyz, packed_mat);
 }

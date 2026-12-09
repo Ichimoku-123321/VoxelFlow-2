@@ -22,6 +22,8 @@ static uint16_t      g_pal_blk[256];
 static uint8_t       g_pal_meta[256];
 static uint8_t       g_pal_set[256];
 
+static atomic_flag   g_cmd_push_lock = ATOMIC_FLAG_INIT;
+static int           g_cmd_atexit_reg = 0;
 static int           g_cmd_inited = 0;
 static int           g_fifo_fd    = -1;
 static int           g_wake_fd    = -1;
@@ -128,11 +130,16 @@ static int cmd_resolve_block(const char *tok, uint16_t *out_blk, uint8_t *out_me
 
 int vf_cmd_push_raw(const vf_cmd_t *cmd) {
     if (!cmd) return -1;
+    while (atomic_flag_test_and_set_explicit(&g_cmd_push_lock, memory_order_acquire)) {}
     uint32_t head = atomic_load_explicit(&g_cmd_ring.head, memory_order_relaxed);
     uint32_t tail = atomic_load_explicit(&g_cmd_ring.tail, memory_order_acquire);
-    if ((head - tail) >= VF_CMD_RING_CAP) return -1;
+    if ((head - tail) >= VF_CMD_RING_CAP) {
+        atomic_flag_clear_explicit(&g_cmd_push_lock, memory_order_release);
+        return -1;
+    }
     g_cmd_ring.slots[head & VF_CMD_RING_MASK] = *cmd;
     atomic_store_explicit(&g_cmd_ring.head, head + 1u, memory_order_release);
+    atomic_flag_clear_explicit(&g_cmd_push_lock, memory_order_release);
     return 0;
 }
 
@@ -345,6 +352,44 @@ static int cmd_exec_line_depth(const char *line, int depth) {
         if (!cmd_resolve_block(tok[4], &c.blk_id, &c.meta)) return -1;
         return vf_cmd_push_raw(&c);
     }
+    if (strcmp(op, "body_detach") == 0 && ntok >= 4) {
+        c.op = VF_CMD_BODY_DETACH;
+        if (!parse_i32(tok[1], &c.x0) || !parse_i32(tok[2], &c.y0) || !parse_i32(tok[3], &c.z0)) return -1;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_drydock") == 0 && ntok >= 3) {
+        int32_t bid = 0, on = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[2], &on)) return -1;
+        c.op = VF_CMD_BODY_DRYDOCK; c.blk_id = (uint16_t)bid; c.meta = (uint8_t)(on ? 1u : 0u);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_rot") == 0 && ntok >= 5) {
+        int32_t bid = 0; float yaw = 0.0f, pit = 0.0f, rol = 0.0f;
+        if (!parse_i32(tok[1], &bid) || !parse_f32(tok[2], &yaw) ||
+            !parse_f32(tok[3], &pit) || !parse_f32(tok[4], &rol)) return -1;
+        c.op = VF_CMD_BODY_ROT; c.blk_id = (uint16_t)bid;
+        c.x0 = (int32_t)f32_to_u32(yaw); c.y0 = (int32_t)f32_to_u32(pit); c.z0 = (int32_t)f32_to_u32(rol);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_set") == 0 && ntok >= 6) {
+        int32_t bid = 0, mv = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[2], &c.x0) ||
+            !parse_i32(tok[3], &c.y0) || !parse_i32(tok[4], &c.z0)) return -1;
+        if (!cmd_resolve_block(tok[5], &c.blk_id, &c.meta)) return -1;
+        if (ntok >= 7 && parse_i32(tok[6], &mv)) c.meta = (uint8_t)(mv & 15);
+        c.op = VF_CMD_BODY_SET; c.aux = (uint32_t)bid;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "assert_body") == 0 && ntok >= 4) {
+        int32_t bid = 0, exp = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[3], &exp)) return -1;
+        c.op = VF_CMD_ASSERT_BODY; c.blk_id = (uint16_t)bid; c.aux = (uint32_t)exp;
+        if (strcmp(tok[2], "active") == 0) c.meta = 0u;
+        else if (strcmp(tok[2], "blocks") == 0) c.meta = 1u;
+        else if (strcmp(tok[2], "angle") == 0) c.meta = 2u;
+        else return -1;
+        return vf_cmd_push_raw(&c);
+    }
     vf_cmd_outf("[FAIL] unknown command: %s\n", op);
     return -1;
 }
@@ -422,6 +467,10 @@ int vf_cmd_init(void) {
         }
     }
 #endif
+    if (!g_cmd_atexit_reg) {
+        atexit(vf_cmd_shutdown);
+        g_cmd_atexit_reg = 1;
+    }
     g_cmd_inited = 1;
     return 0;
 }

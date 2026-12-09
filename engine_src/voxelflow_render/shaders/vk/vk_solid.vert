@@ -17,6 +17,18 @@ layout(std140, set = 0, binding = 9) uniform WorldUniforms {
 layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
     uint g_tex_meta[];
 };
+struct BodyXform {
+    vec4 pos_scale;
+    vec4 quat;
+};
+layout(std430, set = 0, binding = 14) readonly buffer BodyBuf {
+    BodyXform g_bodies[];
+};
+
+vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
 
 layout(location = 0) out vec2 v_UV;
 layout(location = 1) flat out uint v_TexLayer;
@@ -136,6 +148,13 @@ void main() {
         v_Mat = vec2(rough, metal);
     } else {
         v_Mat = vec2(0.85, 0.0);
+    }
+
+    uint bid = uint(g_origins[gl_BaseInstance].w) & 63u;
+    if (bid > 0u) {
+        BodyXform bx = g_bodies[bid];
+        world_pos = bx.pos_scale.xyz + qrot(bx.quat, world_pos * bx.pos_scale.w);
+        v_Normal  = qrot(bx.quat, v_Normal);
     }
 
     uint prof = g_tex_meta[v_TexLayer & 2047u] & 7u;

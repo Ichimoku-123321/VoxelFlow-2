@@ -33,6 +33,10 @@ void vf_vk_upload_tex_meta(const uint32_t *meta, uint32_t count);
 void vf_vk_upload_sky_textures(const void *sun_rgba32, const void *moon_rgba32);
 void vf_vk_upload_section(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
                           const void *faces, uint32_t face_offset, uint32_t face_count);
+void vf_vk_upload_section_body(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
+                               const void *faces, uint32_t face_offset, uint32_t face_count,
+                               uint16_t body_id);
+void vf_vk_upload_bodies(const void *xforms32, uint32_t count);
 void vf_vk_upload_occ(const int32_t origin[3], const uint32_t *occ_words, uint32_t occ_cnt,
                       const uint32_t *macro_words, uint32_t macro_cnt);
 void vf_vk_set_lights(const void *lights, uint32_t count, const float ambient[3]);

@@ -56,7 +56,9 @@ enum {
     VF_RS_KIND_MUX           = 21u, /* 8B: 0-tick combinational MUX (SEL ? B : A) */
     VF_RS_KIND_REG           = 22u, /* 8B: 1-byte edge-triggered Register (D, CLK, RST) */
     VF_RS_KIND_ALU           = 23u, /* 8B: 0-tick combinational 8-mode ALU (mod 256 + CMP) */
-    VF_RS_KIND_DRUM          = 24u  /* 8B: Babbage Analytical Drum (6-port controller) */
+    VF_RS_KIND_DRUM          = 24u, /* 8B: Babbage Analytical Drum (6-port controller) */
+    VF_RS_KIND_ANCHOR        = 25u, /* 8D-1: 6-DOF Subspace Anchor (Mag-Lock consumer) */
+    VF_RS_KIND_HINGE         = 26u  /* 8D-1: 360-deg Servo/Motor Hinge (8-bit consumer) */
 };
 
 enum {
@@ -662,7 +664,7 @@ static inline void vf_rs_step(vf_rs_world_t *rs) {
             rs->visual_power[id] = p;
             rs->wire_dist[id]    = wd;
             rs->state[id]        = p;
-        } else if (k == VF_RS_KIND_BUS) {
+        } else if (k == VF_RS_KIND_BUS || k == VF_RS_KIND_ANCHOR || k == VF_RS_KIND_HINGE) {
             uint8_t p = vf_rs_eval_slice(rs, rs->drv_start[id], rs->drv_count[id]);
             rs->visual_power[id] = p;
             rs->state[id]        = p;

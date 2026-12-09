@@ -15,6 +15,7 @@
 #include "vf_flora.h"
 #include "vf_tool.h"
 #include "vf_redstone.h"
+#include "vf_subspace.h"
 #include "vf_ui.h"
 #include "vf_task_dag.h"
 #include "vf_vk_backend.h"
@@ -48,8 +49,10 @@
 #define VF_LIGHT_RT_COUNT  14u
 #define VF_BUCKET_RT_COUNT 12u
 #define VF_TOOL_RT_COUNT   7u
-#define VF_RS_RT_COUNT     20u
+#define VF_RS_RT_COUNT     22u
 #define VF_RS_PUNCHCARD_IDX 19u
+#define VF_RS8B_TEX_ANCHOR  1352u
+#define VF_RS8B_TEX_HINGE   1353u
 
 #define VF_FLUID_TEX_WATER      1020u
 #define VF_FLUID_TEX_LAVA       1021u
@@ -69,6 +72,8 @@
 
 typedef struct stone_sec {
     uint64_t  key;
+    uint16_t  body_id;
+    uint16_t  _body_pad;
     int32_t   sx, sy, sz;
     uint64_t  occ_mask[64]; /* 512B 1-bit occupancy grid: [y*4 + (z>>2)] bit ((z&3)*16 + x) */
     uint64_t *grav_mask;    /* Lazy 512B 1-bit gravity mask (sand/gravel) */
@@ -424,6 +429,8 @@ static inline uint32_t hash_u64(uint64_t k) {
 
 /* Cross-module internal functions */
 /* vf_world_blocks.c */
+int32_t  find_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz);
+int32_t  get_or_alloc_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz);
 int32_t  find_slot(int32_t sx, int32_t sy, int32_t sz);
 int32_t  get_or_alloc_slot(int32_t sx, int32_t sy, int32_t sz);
 uint16_t sec_read_blk(const stone_sec_t *sec, uint32_t idx);
@@ -441,6 +448,8 @@ void     wake_fluid_neighbors6(int32_t wx, int32_t wy, int32_t wz, int use_next)
 void     set_fluid_world(int32_t wx, int32_t wy, int32_t wz, uint8_t fval, int use_next);
 void     mark_dirty_neighbor(int32_t sx, int32_t sy, int32_t sz);
 void     set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk);
+uint16_t get_block_body(uint16_t bid, int32_t lx, int32_t ly, int32_t lz);
+void     set_block_body(uint16_t bid, int32_t lx, int32_t ly, int32_t lz, uint16_t cell);
 float    get_world_friction(int32_t wx, int32_t wy, int32_t wz);
 void     on_world_impact(int32_t wx, int32_t wy, int32_t wz, float kinetic_energy);
 void     on_body_bake(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
@@ -488,6 +497,7 @@ void     step_containers(void);
 
 /* vf_world_redstone.c */
 void     bb_ensure_procedural_textures(void);
+void     rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz, uint16_t cell);
 void     rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell);
 void     rs_step_world(void);
 

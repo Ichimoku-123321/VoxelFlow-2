@@ -38,7 +38,12 @@ typedef enum vf_cmd_op {
     VF_CMD_DRUM_OP    = 12u, /* x0,y0,z0, blk_id=row(0..63), aux=hex16 */
     VF_CMD_TICK       = 13u, /* aux = N redstone ticks (commits batch first) */
     VF_CMD_ASSERT_SIG = 14u, /* x0,y0,z0, aux = expected net_val (0..255) */
-    VF_CMD_ASSERT_BLK = 15u  /* x0,y0,z0, blk_id = expected VF_CELL_ID */
+    VF_CMD_ASSERT_BLK   = 15u, /* x0,y0,z0, blk_id = expected VF_CELL_ID */
+    VF_CMD_BODY_DETACH  = 16u, /* x0,y0,z0 = anchor pos */
+    VF_CMD_BODY_DRYDOCK = 17u, /* blk_id = bid, meta = 0|1 */
+    VF_CMD_BODY_ROT     = 18u, /* blk_id = bid, x0,y0,z0 = float bits (yaw,pitch,roll deg) */
+    VF_CMD_BODY_SET     = 19u, /* aux = bid, x0,y0,z0, blk_id, meta */
+    VF_CMD_ASSERT_BODY  = 20u  /* blk_id = bid, meta = 0:active|1:blocks|2:angle, aux = expected */
 } vf_cmd_op_t;
 
 typedef struct vf_cmd {

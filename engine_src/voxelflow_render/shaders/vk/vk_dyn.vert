@@ -24,6 +24,18 @@ layout(std140, set = 0, binding = 9) uniform WorldUniforms {
 layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
     uint g_tex_meta[];
 };
+struct BodyXform {
+    vec4 pos_scale;
+    vec4 quat;
+};
+layout(std430, set = 0, binding = 14) readonly buffer BodyBuf {
+    BodyXform g_bodies[];
+};
+
+vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
 
 layout(location = 0) out vec2 v_UV;
 layout(location = 1) flat out uint v_TexLayer;
@@ -49,8 +61,9 @@ const vec2 QUAD_UVS[6] = vec2[6](
 
 void main() {
     DynInstance inst = g_dyn[gl_InstanceIndex];
-    bool is_hinge = (inst.segs == 0x80000000u);
-    uint segs = is_hinge ? 1u : max(inst.segs, 1u);
+    bool is_hinge = ((inst.segs & 0x80000000u) != 0u);
+    uint bid = (inst.segs >> 24u) & 63u;
+    uint segs = is_hinge ? 1u : max(inst.segs & 0xFFu, 1u);
     uint seg  = uint(gl_VertexIndex) / 36u;
     uint rem  = uint(gl_VertexIndex) % 36u;
     uint nrm  = rem / 6u;
@@ -85,9 +98,19 @@ void main() {
         world_pos = inst.pos + rp;
         v_Normal  = vec3(rn.x * c - rn.z * s, rn.y, rn.x * s + rn.z * c);
     }
+    if (bid > 0u) {
+        BodyXform bx = g_bodies[bid];
+        world_pos = bx.pos_scale.xyz + qrot(bx.quat, world_pos * bx.pos_scale.w);
+        v_Normal  = qrot(bx.quat, v_Normal);
+    }
     v_WorldPos = world_pos;
     v_TexLayer = inst.tex_layer;
-    v_AO = 1.0;
+    if ((inst.segs & 0x10000u) != 0u) {
+        float atten = mix(1.0, 0.35, float((inst.segs >> 8u) & 15u) / 15.0);
+        v_AO = -atten;
+    } else {
+        v_AO = 1.0;
+    }
     v_Mat = vec2(0.75, float(g_tex_meta[inst.tex_layer & 2047u] & 7u));
     vec2 uv = QUAD_UVS[corner];
     if (nrm < 4u) uv.y = mix(1.0 - t0, 1.0 - t1, local.y);

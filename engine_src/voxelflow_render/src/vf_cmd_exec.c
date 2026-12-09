@@ -241,6 +241,42 @@ static void exec_assert_sig(const vf_cmd_t *c) {
     }
 }
 
+static void exec_assert_body(const vf_cmd_t *c) {
+    batch_commit();
+    uint16_t bid = c->blk_id;
+    int ok = 0;
+    uint32_t got = 0u;
+    if (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]) {
+        if (c->meta == 0u) {
+            got = (g_bodies.flags[bid] & VF_BODY_F_ACTIVE) ? 1u : 0u;
+            ok = (got == c->aux);
+        } else if (c->meta == 1u) {
+            got = g_bodies.block_count[bid];
+            ok = (got == c->aux);
+        } else {
+            float deg = g_bodies.joint_angle[bid] * (180.0f / VF_PI_F);
+            while (deg < 0.0f) deg += 360.0f;
+            while (deg >= 360.0f) deg -= 360.0f;
+            float exp_d = (float)(c->aux % 360u);
+            float diff = fabsf(deg - exp_d);
+            if (diff > 180.0f) diff = 360.0f - diff;
+            got = (uint32_t)(deg + 0.5f) % 360u;
+            ok = (diff <= 2.0f);
+        }
+    } else if (c->meta == 0u && c->aux == 0u) {
+        ok = 1;
+    }
+    if (ok) {
+        g_cmd_pass++;
+        vf_cmd_outf("[PASS] assert_body id=%u kind=%u got=%u exp=%u\n",
+                    (unsigned)bid, (unsigned)c->meta, got, c->aux);
+    } else {
+        g_cmd_fail++;
+        vf_cmd_outf("[FAIL] assert_body id=%u kind=%u got=%u exp=%u\n",
+                    (unsigned)bid, (unsigned)c->meta, got, c->aux);
+    }
+}
+
 static void exec_assert_blk(const vf_cmd_t *c) {
     batch_commit();
     uint16_t got = VF_CELL_ID(get_block_world(c->x0, c->y0, c->z0));
@@ -322,6 +358,7 @@ uint32_t vf_cmd_drain_tick(void) {
                 batch_commit();
                 for (uint32_t t = 0u; t < c.aux; ++t) {
                     rs_step_world();
+                    vf_body_step_all(1.0f / 64.0f);
                 }
                 break;
             case VF_CMD_ASSERT_SIG:
@@ -329,6 +366,24 @@ uint32_t vf_cmd_drain_tick(void) {
                 break;
             case VF_CMD_ASSERT_BLK:
                 exec_assert_blk(&c);
+                break;
+            case VF_CMD_BODY_DETACH:
+                batch_commit();
+                (void)vf_body_detach_from_anchor(c.x0, c.y0, c.z0);
+                break;
+            case VF_CMD_BODY_DRYDOCK:
+                (void)vf_body_set_drydock(c.blk_id, (int)c.meta);
+                break;
+            case VF_CMD_BODY_ROT:
+                (void)vf_body_set_rot_euler(c.blk_id, u32_to_f32((uint32_t)c.x0),
+                                            u32_to_f32((uint32_t)c.y0), u32_to_f32((uint32_t)c.z0));
+                break;
+            case VF_CMD_BODY_SET:
+                batch_commit();
+                set_block_body((uint16_t)c.aux, c.x0, c.y0, c.z0, cell);
+                break;
+            case VF_CMD_ASSERT_BODY:
+                exec_assert_body(&c);
                 break;
             default:
                 break;

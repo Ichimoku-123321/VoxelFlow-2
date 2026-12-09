@@ -707,9 +707,9 @@ void upload_meshed_jobs_gl(uint32_t job_count) {
                 fcnt = 0;
             }
             if (fcnt > 0) {
-                vf_vk_upload_section((uint32_t)job->slot_idx,
-                                     sec->sx * 16, sec->sy * 16, sec->sz * 16,
-                                     job->faces, sec->face_offset, fcnt);
+                vf_vk_upload_section_body((uint32_t)job->slot_idx,
+                                          sec->sx * 16, sec->sy * 16, sec->sz * 16,
+                                          job->faces, sec->face_offset, fcnt, sec->body_id);
             }
         }
         sec->face_count = fcnt;

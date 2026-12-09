@@ -650,45 +650,54 @@ const char *vf_stone_get_pantry_tex_path(int idx) {
 }
 
 
-int32_t find_slot(int32_t sx, int32_t sy, int32_t sz) {
+int32_t find_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz) {
     uint64_t key = pack_key(sx, sy, sz);
-    uint32_t idx = hash_u64(key);
+    uint32_t idx = hash_u64(key ^ ((uint64_t)body_id * 0x9e3779b97f4a7c15ULL));
     for (uint32_t p = 0; p < STONE_HASH_CAP; ++p) {
         int32_t s = g_hash[idx];
         if (s < 0) return -1;
-        if (g_secs[s].key == key) return s;
+        if (g_secs[s].body_id == body_id && g_secs[s].key == key) return s;
         idx = (idx + 1u) & (STONE_HASH_CAP - 1u);
     }
     return -1;
 }
 
+int32_t find_slot(int32_t sx, int32_t sy, int32_t sz) {
+    return find_slot_body(0u, sx, sy, sz);
+}
+
 static void init_untouched_occ(stone_sec_t *sec) {
-    uint64_t val = (sec->sy < 0) ? ~0ULL : 0ULL;
+    uint64_t val = (sec->body_id == 0u && sec->sy < 0) ? ~0ULL : 0ULL;
     for (int i = 0; i < 64; ++i) sec->occ_mask[i] = val;
 }
 
-int32_t get_or_alloc_slot(int32_t sx, int32_t sy, int32_t sz) {
-    int32_t s = find_slot(sx, sy, sz);
+int32_t get_or_alloc_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz) {
+    int32_t s = find_slot_body(body_id, sx, sy, sz);
     if (s >= 0) return s;
     if (g_sec_cnt >= STONE_MAX_SECTIONS) return -1;
     s = (int32_t)(g_sec_cnt++);
     uint64_t key = pack_key(sx, sy, sz);
-    uint32_t idx = hash_u64(key);
+    uint32_t idx = hash_u64(key ^ ((uint64_t)body_id * 0x9e3779b97f4a7c15ULL));
     while (g_hash[idx] >= 0) idx = (idx + 1u) & (STONE_HASH_CAP - 1u);
     g_hash[idx] = s;
     memset(&g_secs[s], 0, sizeof(stone_sec_t));
-    g_secs[s].key = key;
-    g_secs[s].sx  = sx;
-    g_secs[s].sy  = sy;
-    g_secs[s].sz  = sz;
+    g_secs[s].key     = key;
+    g_secs[s].body_id = body_id;
+    g_secs[s].sx      = sx;
+    g_secs[s].sy      = sy;
+    g_secs[s].sz      = sz;
     init_untouched_occ(&g_secs[s]);
     return s;
+}
+
+int32_t get_or_alloc_slot(int32_t sx, int32_t sy, int32_t sz) {
+    return get_or_alloc_slot_body(0u, sx, sy, sz);
 }
 
 /* --- 2-bit / 4-bit / 16-bit Palette Block Storage --- */
 uint16_t sec_read_blk(const stone_sec_t *sec, uint32_t idx) {
     if (sec->bits_per_blk == 0 || !sec->blk_data) {
-        return (sec->sy < 0) ? (uint16_t)VF_ST_STONE : (uint16_t)VF_ST_AIR;
+        return (sec->body_id == 0u && sec->sy < 0) ? (uint16_t)VF_ST_STONE : (uint16_t)VF_ST_AIR;
     }
     if (sec->bits_per_blk == 2) {
         const uint32_t *w = (const uint32_t *)sec->blk_data;
@@ -768,7 +777,7 @@ static void sec_set_lazy_bit(uint64_t **mask_ptr, uint32_t x, uint32_t y, uint32
 void sec_write_blk(stone_sec_t *sec, uint32_t x, uint32_t y, uint32_t z, uint16_t blk) {
     uint32_t idx = (y << 8u) | (z << 4u) | x;
     if (sec->bits_per_blk == 0) {
-        sec->palette[0] = (sec->sy < 0) ? (uint16_t)VF_ST_STONE : (uint16_t)VF_ST_AIR;
+        sec->palette[0] = (sec->body_id == 0u && sec->sy < 0) ? (uint16_t)VF_ST_STONE : (uint16_t)VF_ST_AIR;
         sec->pal_len = 1;
         sec_upgrade_storage(sec, 2); /* Start compact at 2 bits/block (1 KB) */
     }
@@ -968,6 +977,44 @@ void mark_dirty_neighbor(int32_t sx, int32_t sy, int32_t sz) {
         g_secs[s].dirty_light = 1;
         g_secs[s].dirty_mesh  = 1;
     }
+}
+
+uint16_t get_block_body(uint16_t bid, int32_t lx, int32_t ly, int32_t lz) {
+    if (bid == 0u) return get_block_world(lx, ly, lz);
+    int32_t s = find_slot_body(bid, lx >> 4, ly >> 4, lz >> 4);
+    if (s < 0) return VF_ST_AIR;
+    uint32_t x = (uint32_t)(lx & 15), y = (uint32_t)(ly & 15), z = (uint32_t)(lz & 15);
+    return sec_read_blk(&g_secs[s], (y << 8u) | (z << 4u) | x);
+}
+
+static void mark_dirty_neighbor_body(uint16_t bid, int32_t sx, int32_t sy, int32_t sz) {
+    int32_t s = find_slot_body(bid, sx, sy, sz);
+    if (s >= 0) {
+        g_secs[s].modified    = 1;
+        g_secs[s].dirty_light = 1;
+        g_secs[s].dirty_mesh  = 1;
+    }
+}
+
+void set_block_body(uint16_t bid, int32_t lx, int32_t ly, int32_t lz, uint16_t cell) {
+    if (bid == 0u) { set_block_world(lx, ly, lz, cell); return; }
+    int32_t sx = lx >> 4, sy = ly >> 4, sz = lz >> 4;
+    int32_t s = get_or_alloc_slot_body(bid, sx, sy, sz);
+    if (s < 0) return;
+    uint32_t x = (uint32_t)(lx & 15), y = (uint32_t)(ly & 15), z = (uint32_t)(lz & 15);
+    uint16_t old_cell = sec_read_blk(&g_secs[s], (y << 8u) | (z << 4u) | x);
+    sec_write_blk(&g_secs[s], x, y, z, cell);
+    g_secs[s].modified    = 1;
+    g_secs[s].dirty_light = 1;
+    g_secs[s].dirty_mesh  = 1;
+    if (x == 0u)  mark_dirty_neighbor_body(bid, sx - 1, sy, sz);
+    if (x == 15u) mark_dirty_neighbor_body(bid, sx + 1, sy, sz);
+    if (y == 0u)  mark_dirty_neighbor_body(bid, sx, sy - 1, sz);
+    if (y == 15u) mark_dirty_neighbor_body(bid, sx, sy + 1, sz);
+    if (z == 0u)  mark_dirty_neighbor_body(bid, sx, sy, sz - 1);
+    if (z == 15u) mark_dirty_neighbor_body(bid, sx, sy, sz + 1);
+    vf_body_recompute_bounds(bid, lx, ly, lz, old_cell, cell);
+    rs_sync_block_at_body(bid, lx, ly, lz, cell);
 }
 
 void set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk) {
@@ -1292,6 +1339,7 @@ void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, c
     vf_cont_pool_init(&g_cont);
     vf_rs_init(&g_rs);
     vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
+    vf_body_init();
     g_open_drum = -1;
     g_bb_tex_uploaded = 0;
     memset(g_chest_anims, 0, sizeof(g_chest_anims));

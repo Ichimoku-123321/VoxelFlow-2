@@ -306,6 +306,9 @@ typedef struct vf_vk_state {
     VkBuffer       ssbo_dyn[VF_VK_FRAMES_IN_FLIGHT];
     VkDeviceMemory ssbo_dyn_mem[VF_VK_FRAMES_IN_FLIGHT];
     void          *ssbo_dyn_mapped[VF_VK_FRAMES_IN_FLIGHT];
+    VkBuffer       ssbo_bodies[VF_VK_FRAMES_IN_FLIGHT];
+    VkDeviceMemory ssbo_bodies_mem[VF_VK_FRAMES_IN_FLIGHT];
+    void          *ssbo_bodies_mapped[VF_VK_FRAMES_IN_FLIGHT];
     VkBuffer       ssbo_flora[VF_VK_FRAMES_IN_FLIGHT];
     VkDeviceMemory ssbo_flora_mem[VF_VK_FRAMES_IN_FLIGHT];
     void          *ssbo_flora_mapped[VF_VK_FRAMES_IN_FLIGHT];

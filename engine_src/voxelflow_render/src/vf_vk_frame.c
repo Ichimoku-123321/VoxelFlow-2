@@ -65,14 +65,29 @@ void vf_vk_upload_tex_meta(const uint32_t *meta, uint32_t count) {
     }
 }
 
-void vf_vk_upload_section(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
-                          const void *faces, uint32_t face_offset, uint32_t face_count) {
+void vf_vk_upload_section_body(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
+                               const void *faces, uint32_t face_offset, uint32_t face_count,
+                               uint16_t body_id) {
     if (!g_vk.world_ready || sec_idx >= VF_VK_MAX_SECTIONS) return;
     int32_t *orig = (int32_t *)g_vk.ssbo_origins_mapped + (size_t)sec_idx * 4u;
-    orig[0] = sx; orig[1] = sy; orig[2] = sz; orig[3] = 0;
+    orig[0] = sx; orig[1] = sy; orig[2] = sz; orig[3] = (int32_t)(body_id & 63u);
     if (faces && face_count > 0 && face_offset + face_count <= VF_VK_MAX_FACES) {
         uint8_t *dst = (uint8_t *)g_vk.ssbo_faces_mapped + (size_t)face_offset * 8u;
         memcpy(dst, faces, (size_t)face_count * 8u);
+    }
+}
+
+void vf_vk_upload_section(uint32_t sec_idx, int32_t sx, int32_t sy, int32_t sz,
+                          const void *faces, uint32_t face_offset, uint32_t face_count) {
+    vf_vk_upload_section_body(sec_idx, sx, sy, sz, faces, face_offset, face_count, 0u);
+}
+
+void vf_vk_upload_bodies(const void *xforms32, uint32_t count) {
+    if (!g_vk.world_ready || !xforms32 || count == 0u) return;
+    if (count > 64u) count = 64u;
+    uint32_t f = g_vk.frame_idx;
+    if (g_vk.ssbo_bodies_mapped[f]) {
+        memcpy(g_vk.ssbo_bodies_mapped[f], xforms32, (size_t)count * 32u);
     }
 }
 

@@ -175,15 +175,18 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
         float cx = (float)rwx + 0.5f;
         float cy = (float)rwy;
         float cz = (float)rwz + 0.5f;
+        uint16_t rbid = g_rs.body_id[id];
+        uint32_t bid_bits = ((uint32_t)(rbid & 63u) << 24u);
         if (k == VF_RS_KIND_WIRE) {
-            int conn_z = (vf_rs_find(&g_rs, 0u, rwx, rwy, rwz - 1) != VF_RS_NONE ||
-                          vf_rs_find(&g_rs, 0u, rwx, rwy, rwz + 1) != VF_RS_NONE);
-            int conn_x = (vf_rs_find(&g_rs, 0u, rwx - 1, rwy, rwz) != VF_RS_NONE ||
-                          vf_rs_find(&g_rs, 0u, rwx + 1, rwy, rwz) != VF_RS_NONE);
+            uint32_t wsegs = bid_bits | (pwr > 0u ? (0x10000u | ((uint32_t)(g_rs.wire_dist[id] & 15u) << 8u)) : 0u) | 1u;
+            int conn_z = (vf_rs_find(&g_rs, rbid, rwx, rwy, rwz - 1) != VF_RS_NONE ||
+                          vf_rs_find(&g_rs, rbid, rwx, rwy, rwz + 1) != VF_RS_NONE);
+            int conn_x = (vf_rs_find(&g_rs, rbid, rwx - 1, rwy, rwz) != VF_RS_NONE ||
+                          vf_rs_find(&g_rs, rbid, rwx + 1, rwy, rwz) != VF_RS_NONE);
             if (!conn_x && !conn_z) {
                 vf_dyn_instance_t *d = &out[cnt++];
                 memset(d, 0, sizeof(*d));
-                d->segs = 1u;
+                d->segs = wsegs;
                 d->pos[0] = cx; d->pos[1] = cy + 0.008f; d->pos[2] = cz;
                 d->size[0] = 0.96f; d->size[1] = 0.012f; d->size[2] = 0.96f;
                 d->tex_layer = pwr > 0u ? 1322u : 1321u;
@@ -191,7 +194,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
                 if (conn_z) {
                     vf_dyn_instance_t *d = &out[cnt++];
                     memset(d, 0, sizeof(*d));
-                    d->segs = 1u;
+                    d->segs = wsegs;
                     d->pos[0] = cx; d->pos[1] = cy + 0.008f; d->pos[2] = cz;
                     d->size[0] = 0.98f; d->size[1] = 0.012f; d->size[2] = 0.98f;
                     d->tex_layer = pwr > 0u ? 1324u : 1323u;
@@ -199,7 +202,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
                 if (conn_x && cnt < max_cnt) {
                     vf_dyn_instance_t *d = &out[cnt++];
                     memset(d, 0, sizeof(*d));
-                    d->segs = 1u;
+                    d->segs = wsegs;
                     d->pos[0] = cx; d->pos[1] = cy + 0.011f; d->pos[2] = cz;
                     d->size[0] = 0.98f; d->size[1] = 0.012f; d->size[2] = 0.98f;
                     d->rot_y = 1.5707963f;
@@ -210,7 +213,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
         }
         vf_dyn_instance_t *d = &out[cnt++];
         memset(d, 0, sizeof(*d));
-        d->segs = 1u;
+        d->segs = bid_bits | 1u;
         if (k == VF_RS_KIND_REPEATER) {
             d->pos[0] = cx; d->pos[1] = cy + 0.07f; d->pos[2] = cz;
             d->size[0] = 0.98f; d->size[1] = 0.14f; d->size[2] = 0.98f;
@@ -242,12 +245,12 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
             uint8_t cm = g_rs.conn_mask[id];
             for (int dir = 0; dir < 6 && cnt < max_cnt; ++dir) {
                 if ((cm & (1u << dir)) == 0u) continue;
-                uint16_t nb = vf_rs_find(&g_rs, 0u, rwx + VF_RS_DX[dir], rwy + VF_RS_DY[dir], rwz + VF_RS_DZ[dir]);
+                uint16_t nb = vf_rs_find(&g_rs, rbid, rwx + VF_RS_DX[dir], rwy + VF_RS_DY[dir], rwz + VF_RS_DZ[dir]);
                 if (nb == VF_RS_NONE) continue;
                 if (g_rs.kind[nb] == VF_RS_KIND_BUS && ((g_rs.conn_mask[nb] & (1u << VF_RS_OPP[dir])) == 0u)) continue;
                 vf_dyn_instance_t *arm = &out[cnt++];
                 memset(arm, 0, sizeof(*arm));
-                arm->segs = 1u;
+                arm->segs = bid_bits | 1u;
                 if (dir == 4) { /* UP riser: seamless 0.16..1.00 */
                     arm->pos[0] = cx; arm->pos[1] = cy + 0.58f; arm->pos[2] = cz;
                     arm->size[0] = 0.22f; arm->size[1] = 0.84f; arm->size[2] = 0.22f;
@@ -464,16 +467,36 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
     vf_frustum_planes_t frustum;
     extract_frustum(&frustum, vp);
 
+    vf_vk_body_xform_t body_xforms[VF_BODY_MAX];
+    vf_body_build_render_xforms(body_xforms, alpha);
+    vf_vk_upload_bodies(body_xforms, VF_BODY_MAX);
+
     float dist_blk = (float)render_dist_chunks * 16.0f;
     float max_d2 = (dist_blk + 32.0f) * (dist_blk + 32.0f);
     uint32_t cmd_cnt = 0;
 
     for (uint32_t s = 0; s < g_sec_cnt; ++s) {
         if (!g_secs[s].meshed || g_secs[s].face_count == 0) continue;
-        float rel_x = (float)(g_secs[s].sx * 16) - cam[0];
-        float rel_y = (float)(g_secs[s].sy * 16) - cam[1];
-        float rel_z = (float)(g_secs[s].sz * 16) - cam[2];
-        float cx = rel_x + 8.0f, cy = rel_y + 8.0f, cz = rel_z + 8.0f;
+        float rel_x, rel_y, rel_z, cx, cy, cz;
+        uint16_t bid = g_secs[s].body_id;
+        if (bid > 0u && bid < VF_BODY_MAX) {
+            float lctr[3] = {
+                (float)(g_secs[s].sx * 16) + 8.0f,
+                (float)(g_secs[s].sy * 16) + 8.0f,
+                (float)(g_secs[s].sz * 16) + 8.0f
+            };
+            float wctr[3];
+            vf_quat_rot_vec3(wctr, body_xforms[bid].quat, lctr);
+            cx = body_xforms[bid].pos_scale[0] + wctr[0] - cam[0];
+            cy = body_xforms[bid].pos_scale[1] + wctr[1] - cam[1];
+            cz = body_xforms[bid].pos_scale[2] + wctr[2] - cam[2];
+            rel_x = cx - 8.0f; rel_y = cy - 8.0f; rel_z = cz - 8.0f;
+        } else {
+            rel_x = (float)(g_secs[s].sx * 16) - cam[0];
+            rel_y = (float)(g_secs[s].sy * 16) - cam[1];
+            rel_z = (float)(g_secs[s].sz * 16) - cam[2];
+            cx = rel_x + 8.0f; cy = rel_y + 8.0f; cz = rel_z + 8.0f;
+        }
         if (cx * cx + cy * cy + cz * cz > max_d2) continue;
         if (!vf_frustum_test_section(&frustum, rel_x, rel_y, rel_z)) continue;
 

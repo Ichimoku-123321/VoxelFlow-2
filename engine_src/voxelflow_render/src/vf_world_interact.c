@@ -393,7 +393,16 @@ void vf_stone_place(void) {
                     g_open_drum = (int)d;
                     return;
                 }
-
+            } else if (rk == VF_RS_KIND_ANCHOR) {
+                if (g_rs.body_id[rid] == 0u) {
+                    (void)vf_body_detach_from_anchor(g_hit_x, g_hit_y, g_hit_z);
+                } else {
+                    (void)vf_body_toggle_drydock(g_rs.body_id[rid]);
+                }
+                return;
+            } else if (rk == VF_RS_KIND_HINGE) {
+                (void)vf_body_toggle_hinge_mode(rid);
+                return;
             }
         }
     }
