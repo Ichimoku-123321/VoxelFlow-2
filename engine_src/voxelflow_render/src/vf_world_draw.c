@@ -165,9 +165,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
         if (!g_rs.used[id]) continue;
         uint8_t k = g_rs.kind[id];
         if (k == VF_RS_KIND_BLOCK || k == VF_RS_KIND_TORCH || k == VF_RS_KIND_OBSERVER ||
-            k == VF_RS_KIND_TNT || k == VF_RS_KIND_DAYLIGHT || k == VF_RS_KIND_TARGET ||
-            k == VF_RS_KIND_NOTEBLOCK || k == VF_RS_KIND_CONTAINER_IO || k == VF_RS_KIND_LAMP ||
-            k == VF_RS_KIND_DRUM) {
+            k == VF_RS_KIND_DAYLIGHT || k == VF_RS_KIND_TARGET || k == VF_RS_KIND_DRUM) {
             continue;
         }
         uint8_t pwr = g_rs.visual_power[id];
@@ -234,19 +232,7 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
             d->pos[0] = cx; d->pos[1] = cy + (pwr > 0u ? 0.015f : 0.035f); d->pos[2] = cz;
             d->size[0] = 0.88f; d->size[1] = pwr > 0u ? 0.03f : 0.07f; d->size[2] = 0.88f;
             d->tex_layer = btex;
-        } else if (k == VF_RS_KIND_DOOR) {
-            if (!is_rs_block(wbid)) { cnt--; continue; }
-            int open = (pwr > 0u) ^ (g_rs.param[id] & 1u);
-            int is_oak = (btex == 1325u);
-            d->pos[0] = cx + (open ? 0.41f : 0.0f); d->pos[1] = cy + 0.50f; d->pos[2] = cz;
-            d->size[0] = open ? 0.18f : 0.98f; d->size[1] = 1.00f; d->size[2] = open ? 0.98f : 0.18f;
-            d->tex_layer = is_oak ? 1328u : 1326u;
-            if (cnt < max_cnt) {
-                vf_dyn_instance_t *d2 = &out[cnt++];
-                *d2 = *d;
-                d2->pos[1] = cy + 1.50f;
-                d2->tex_layer = is_oak ? 1329u : 1327u;
-            }
+
         } else if (k == VF_RS_KIND_BUS) {
             uint16_t btl = pwr > 0u ? VF_RS8B_TEX_BUS_ON : VF_RS8B_TEX_BUS_OFF;
             /* Grounded armored conduit core (y=0.01..0.31, flush on floor — never floats!) */
@@ -290,14 +276,6 @@ static uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt
             d->pos[0] = cx; d->pos[1] = cy + 0.22f; d->pos[2] = cz;
             d->size[0] = 0.24f; d->size[1] = 0.24f; d->size[2] = 0.24f;
             d->tex_layer = 1318u;
-        } else if (k == VF_RS_KIND_PISTON || k == VF_RS_KIND_STICKY_PISTON) {
-            if (pwr == 0u) { cnt--; continue; }
-            int f = (g_rs.facing[id] < 6u) ? (int)g_rs.facing[id] : 0;
-            d->pos[0] = cx + (float)VF_RS_DX[f] * 0.72f;
-            d->pos[1] = cy + 0.5f + (float)VF_RS_DY[f] * 0.72f;
-            d->pos[2] = cz + (float)VF_RS_DZ[f] * 0.72f;
-            d->size[0] = 0.92f; d->size[1] = 0.24f; d->size[2] = 0.92f;
-            d->tex_layer = (k == VF_RS_KIND_STICKY_PISTON) ? 1311u : 1310u;
         }
     }
     return cnt;
@@ -771,7 +749,7 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
                 else if (rk == VF_RS_KIND_BUS) {
                     int hu = (vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y + 1, g_hit_z) != VF_RS_NONE);
                     rb = hu ? (vf_subbox_t){ 2, 0, 2, 14, 16, 14 } : (vf_subbox_t){ 2, 0, 2, 14, 5, 14 };
-                } else if (rk == VF_RS_KIND_DOOR)     rb = (vf_subbox_t){ 0, 0, 0, 16, 32, 16 };
+                }
                 obox[0] = (float)g_hit_x + (float)rb.x0 * 0.0625f;
                 obox[1] = (float)g_hit_y + (float)rb.y0 * 0.0625f;
                 obox[2] = (float)g_hit_z + (float)rb.z0 * 0.0625f; obox[3] = 0.0f;

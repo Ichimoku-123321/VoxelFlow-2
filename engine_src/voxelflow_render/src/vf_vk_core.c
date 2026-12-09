@@ -1,4 +1,5 @@
 #include "vf_vk_internal.h"
+#include "vf_cmd.h"
 
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
@@ -729,6 +730,7 @@ void vf_vk_wait_idle(void) {
 }
 
 void vf_vk_shutdown(void) {
+    vf_cmd_shutdown();
     if (!g_vk.initialized) return;
     g_vk.vkDeviceWaitIdle(g_vk.device);
     vk_destroy_swapchain();

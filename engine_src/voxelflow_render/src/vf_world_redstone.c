@@ -19,15 +19,9 @@ const vf_rs_rt_spec_t VF_RS_RT_SPECS[VF_RS_RT_COUNT] = {
     { "stone_pressure_plate", 1305u, 1305u, VF_RS_KIND_PLATE,         0u },
     { "oak_pressure_plate",   1306u, 1306u, VF_RS_KIND_PLATE,         0u },
     { "observer",             1307u, 1308u, VF_RS_KIND_OBSERVER,      1u },
-    { "piston",               1310u, 1312u, VF_RS_KIND_PISTON,        1u },
-    { "sticky_piston",        1311u, 1312u, VF_RS_KIND_STICKY_PISTON, 1u },
-    { "iron_door",            1313u, 1313u, VF_RS_KIND_DOOR,          0u },
-    { "oak_door",             1325u, 1325u, VF_RS_KIND_DOOR,          0u },
-    { "tnt",                  1314u, 1315u, VF_RS_KIND_TNT,           1u },
     { "daylight_detector",    1316u, 1316u, VF_RS_KIND_DAYLIGHT,      1u },
     { "target",               1317u, 1317u, VF_RS_KIND_TARGET,        1u },
     { "tripwire_hook",        1318u, 1318u, VF_RS_KIND_TRIPWIRE,      0u },
-    { "note_block",           1319u, 1319u, VF_RS_KIND_NOTEBLOCK,     1u },
     { "redstone_bus",         VF_RS8B_TEX_BUS_OFF,  VF_RS8B_TEX_BUS_ON,   VF_RS_KIND_BUS,  0u },
     { "redstone_mux",         VF_RS8B_TEX_MUX,      VF_RS8B_TEX_MUX,      VF_RS_KIND_MUX,  0u },
     { "redstone_reg",         VF_RS8B_TEX_REG,      VF_RS8B_TEX_REG,      VF_RS_KIND_REG,  0u },
@@ -228,7 +222,6 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
                 uint8_t uk = rs->kind[u];
                 uint8_t u_clamped = (uint8_t)(du & 0x80u);
                 uint8_t u_d4      = (uint8_t)(du & 0x0Fu);
-                if (uk == VF_RS_KIND_WIRE && u_d4 >= 15u) continue;
 
                 uint16_t ub = rs->body_id[u];
                 int32_t ux = rs->wx[u], uy = rs->wy[u], uz = rs->wz[u];
@@ -269,7 +262,7 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
                     }
                 }
 
-                if (uk == VF_RS_KIND_BUS) continue;
+                if (uk == VF_RS_KIND_BUS || u_d4 >= 15u) continue;
                 /* Diagonal wire step up/down */
                 uint8_t diag_d = (uint8_t)(0x80u | (u_d4 + 1u));
                 for (int d = 0; d < 4; ++d) {
@@ -485,72 +478,6 @@ void rs_sync_block_at(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
 }
 
 
-static void rs_piston_try_push(uint16_t pid, int sticky, int extend) {
-    if (g_rs.cooldown[pid] > 0u) return;
-    int f = (g_rs.facing[pid] < 6u) ? (int)g_rs.facing[pid] : 0;
-    int dx = VF_RS_DX[f], dy = VF_RS_DY[f], dz = VF_RS_DZ[f];
-    int32_t bx = g_rs.wx[pid], by = g_rs.wy[pid], bz = g_rs.wz[pid];
-    if (extend) {
-        int cnt = 0;
-        uint16_t cells[VF_RS_PISTON_MAX_PUSH];
-        while (cnt < (int)VF_RS_PISTON_MAX_PUSH) {
-            int32_t tx = bx + dx * (cnt + 1), ty = by + dy * (cnt + 1), tz = bz + dz * (cnt + 1);
-            uint16_t c = get_block_world(tx, ty, tz);
-            uint16_t id = VF_CELL_ID(c);
-            if (id == VF_ST_AIR) break;
-            if (id >= g_block_def_count || g_block_defs[id].hardness_ticks == 0xFFFFu) return;
-            cells[cnt++] = c;
-        }
-        if (cnt == (int)VF_RS_PISTON_MAX_PUSH) {
-            uint16_t end_c = get_block_world(bx + dx * (cnt + 1), by + dy * (cnt + 1), bz + dz * (cnt + 1));
-            if (VF_CELL_ID(end_c) != VF_ST_AIR) return;
-        }
-        for (int i = cnt - 1; i >= 0; --i) {
-            set_block_world(bx + dx * (i + 2), by + dy * (i + 2), bz + dz * (i + 2), cells[i]);
-        }
-        if (cnt > 0) set_block_world(bx + dx, by + dy, bz + dz, VF_ST_AIR);
-        g_rs.cooldown[pid] = VF_RS_PISTON_CD;
-    } else if (sticky) {
-        int32_t sx = bx + dx * 2, sy = by + dy * 2, sz = bz + dz * 2;
-        uint16_t c = get_block_world(sx, sy, sz);
-        uint16_t id = VF_CELL_ID(c);
-        if (id != VF_ST_AIR && id < g_block_def_count && g_block_defs[id].hardness_ticks != 0xFFFFu &&
-            VF_CELL_ID(get_block_world(bx + dx, by + dy, bz + dz)) == VF_ST_AIR) {
-            set_block_world(bx + dx, by + dy, bz + dz, c);
-            set_block_world(sx, sy, sz, VF_ST_AIR);
-            g_rs.cooldown[pid] = VF_RS_PISTON_CD;
-        }
-    }
-}
-
-static void rs_tnt_detonate(int32_t cx, int32_t cy, int32_t cz) {
-    set_block_world(cx, cy, cz, VF_ST_AIR);
-    for (int dz = -3; dz <= 3; ++dz) {
-        for (int dy = -3; dy <= 3; ++dy) {
-            for (int dx = -3; dx <= 3; ++dx) {
-                if (dx * dx + dy * dy + dz * dz > 10) continue;
-                int32_t x = cx + dx, y = cy + dy, z = cz + dz;
-                uint16_t id = VF_CELL_ID(get_block_world(x, y, z));
-                if (id == VF_ST_AIR || id >= g_block_def_count) continue;
-                if (g_block_defs[id].hardness_ticks == 0xFFFFu) continue;
-                set_block_world(x, y, z, VF_ST_AIR);
-                if (((x ^ y ^ z) & 3) == 0) {
-                    uint16_t tex = g_block_defs[id].tex_faces[0];
-                    uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
-                                                    (float)x + 0.5f, (float)y + 0.4f, (float)z + 0.5f,
-                                                    (float)dx * 1.8f, 4.2f, (float)dz * 1.8f,
-                                                    0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-                    if (bid != UINT32_MAX) {
-                        g_phys.tiles[bid >> 3u].item_id[bid & 7u] = id;
-                        g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
-                        g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.25f;
-                    }
-                }
-            }
-        }
-    }
-}
-
 void rs_step_world(void) {
     bb_ensure_procedural_textures();
     if (g_rs.node_count == 0u) return;
@@ -633,49 +560,6 @@ void rs_step_world(void) {
     }
     vf_rs_step(&g_rs);
 
-    /* Process rising/falling edge actuators */
-    for (uint16_t ui = 0u; ui < g_rs.used_node_count; ++ui) {
-        uint16_t id = g_rs.used_nodes[ui];
-        if (!g_rs.used[id]) continue;
-        uint8_t k  = g_rs.kind[id];
-        int was_on = (g_rs.prev_state[id] > 0u);
-        int is_on  = (g_rs.state[id] > 0u);
-        if (k == VF_RS_KIND_PISTON || k == VF_RS_KIND_STICKY_PISTON) {
-            if (is_on && !was_on)  rs_piston_try_push(id, k == VF_RS_KIND_STICKY_PISTON, 1);
-            if (!is_on && was_on)  rs_piston_try_push(id, k == VF_RS_KIND_STICKY_PISTON, 0);
-        } else if (k == VF_RS_KIND_TNT && is_on && !was_on) {
-            rs_tnt_detonate(g_rs.wx[id], g_rs.wy[id], g_rs.wz[id]);
-        } else if (k == VF_RS_KIND_CONTAINER_IO) {
-            int p_now = (g_rs.visual_power[id] > 0u);
-            if (p_now && !was_on) {
-                g_rs.state[id] = 15u;
-                uint16_t cid = vf_cont_hash_find(&g_cont, pack_blk_key(g_rs.wx[id], g_rs.wy[id], g_rs.wz[id]));
-                if (cid < VF_CONT_MAX && g_cont.hdrs[cid].type == VF_CONT_DISPENSER) {
-                    vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, cid);
-                    for (uint32_t i = 0u; sl && i < g_cont.hdrs[cid].slot_count; ++i) {
-                        if (sl[i].count == 0u || sl[i].item_id == 0u) continue;
-                        uint16_t iid = sl[i].item_id;
-                        uint16_t itex = vf_stone_get_tool_tex(iid, sl[i].flags);
-                        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, itex,
-                                                        (float)g_rs.wx[id] + 0.5f, (float)g_rs.wy[id] + 1.1f, (float)g_rs.wz[id] + 0.5f,
-                                                        0.0f, 3.8f, 0.0f,
-                                                        0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-                        if (bid != UINT32_MAX) {
-                            g_phys.tiles[bid >> 3u].item_id[bid & 7u] = iid;
-                            g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
-                            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.25f;
-                        }
-                        sl[i].count--;
-                        if (sl[i].count == 0u) sl[i] = (vf_inv_slot_t){0,0,0};
-                        cont_on_mutated(cid);
-                        break;
-                    }
-                }
-            } else if (!p_now) {
-                g_rs.state[id] = 0u;
-            }
-        }
-    }
 }
 
 
@@ -737,7 +621,7 @@ void vf_stone_drum_ui_action(int drum_idx, int action, int arg0, int arg1) {
     } else if (action == 4) {
         uint8_t cid = g_bb_drums.card_id[d];
         if (cid > 0u && g_rs_rt_start > 0u) {
-            uint16_t card_item = (uint16_t)(g_rs_rt_start + 25u);
+            uint16_t card_item = (uint16_t)(g_rs_rt_start + VF_RS_PUNCHCARD_IDX);
             for (int i = 0; i < 36; ++i) {
                 if (g_inv[i].count == 0u || g_inv[i].item_id == VF_ST_AIR) {
                     g_inv[i].item_id = card_item;

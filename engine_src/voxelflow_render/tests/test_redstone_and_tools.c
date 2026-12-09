@@ -14,31 +14,36 @@ static int px_is_rgb(const uint8_t rgba[1024], int x, int y, uint8_t r, uint8_t 
 }
 
 static void test_rs_attenuation_two_drivers(void) {
+    /* New rule: dust carries full 8-bit 0..255 for 16 blocks (dist 0..15) with ZERO logical attenuation,
+     * drops sharply to 0 on the 17th block, and records wire_dist[] (0..15) for visual fade. */
     vf_rs_init(&g_rs_test);
-    vf_rs_set_node(&g_rs_test, 0u, 0, 10, 0, VF_RS_KIND_BLOCK, 0u, 15u);
-    for (int32_t x = 1; x <= 16; ++x) {
+    uint16_t src = vf_rs_set_node(&g_rs_test, 0u, 0, 10, 0, VF_RS_KIND_DRUM, 0u, 0u);
+    g_rs_test.net_val[src] = 222u;
+    for (int32_t x = 1; x <= 17; ++x) {
         vf_rs_set_node(&g_rs_test, 0u, x, 10, 0, VF_RS_KIND_WIRE, 0u, 0u);
     }
     vf_rs_step(&g_rs_test);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 1, 10, 0) == 15u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 5, 10, 0) == 11u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 15, 10, 0) == 1u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 16, 10, 0) == 0u);
+    for (int32_t x = 1; x <= 16; ++x) {
+        assert(vf_rs_get_visual_power(&g_rs_test, 0u, x, 10, 0) == 222u);
+        uint16_t wid = vf_rs_find(&g_rs_test, 0u, x, 10, 0);
+        assert(wid != VF_RS_NONE && g_rs_test.wire_dist[wid] == (uint8_t)(x - 1));
+    }
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 17, 10, 0) == 0u);
 
-    uint16_t lev = vf_rs_set_node(&g_rs_test, 0u, 17, 10, 0, VF_RS_KIND_LEVER, 0u, 15u);
+    uint16_t lev = vf_rs_set_node(&g_rs_test, 0u, 18, 10, 0, VF_RS_KIND_LEVER, 0u, 15u);
     g_rs_test.ext_input[lev] = 15u;
     g_rs_test.net_val[lev]   = 15u;
     vf_rs_step(&g_rs_test);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 16, 10, 0) == 15u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 17, 10, 0) == 15u);
 
     g_rs_test.param[lev]     = 0u;
     g_rs_test.ext_input[lev] = 0u;
     g_rs_test.net_val[lev]   = 0u;
     vf_rs_wake_island(&g_rs_test, g_rs_test.island_id[lev]);
     vf_rs_step(&g_rs_test);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 16, 10, 0) == 0u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 1, 10, 0) == 15u);
-    printf("[PASS] test_rs_attenuation_two_drivers\n");
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 17, 10, 0) == 0u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 16, 10, 0) == 222u);
+    printf("[PASS] test_rs_attenuation_two_drivers (16-block full byte, 17th=0, wire_dist=0..15)\n");
 }
 
 static void test_rs_repeater_torch_cmp_bridge(void) {
@@ -88,7 +93,7 @@ static void test_rs_repeater_torch_cmp_bridge(void) {
     vf_rs_init(&g_rs_test);
     uint16_t src_n = vf_rs_set_node(&g_rs_test, 0u, 0, 10, 0, VF_RS_KIND_BLOCK, 0u, 15u);
     uint16_t dst_n = vf_rs_set_node(&g_rs_test, 1u, 0, 10, 0, VF_RS_KIND_WIRE, 0u, 0u);
-    vf_rs_set_node(&g_rs_test, 1u, 1, 10, 0, VF_RS_KIND_LAMP, 0u, 0u);
+    vf_rs_set_node(&g_rs_test, 1u, 1, 10, 0, VF_RS_KIND_BUS, 0u, 0u);
     vf_rs_step(&g_rs_test);
     assert(vf_rs_get_visual_power(&g_rs_test, 1u, 1, 10, 0) == 0u);
     g_rs_test.bridges[0] = (vf_rs_bridge_t){ src_n, dst_n, 1u, 0u, 0u };
@@ -101,7 +106,7 @@ static void test_rs_repeater_torch_cmp_bridge(void) {
 }
 
 static void test_rs_dust_clamp_and_repeater_lock(void) {
-    /* 1. DRUM(200) -> BUS -> WIRE -> WIRE -> BUS -> ALU: dust MUST clamp 200->15 and attenuate to 14! */
+    /* 1. DRUM(200) -> BUS -> WIRE -> WIRE -> BUS -> ALU: full 8-bit 200 preserved across dust (<=16 blocks)! */
     vf_rs_init(&g_rs_test);
     uint16_t src = vf_rs_set_node(&g_rs_test, 0u, 0, 10, 0, VF_RS_KIND_DRUM, 0u, 0u);
     g_rs_test.net_val[src] = 200u;
@@ -112,10 +117,10 @@ static void test_rs_dust_clamp_and_repeater_lock(void) {
     uint16_t alu = vf_rs_set_node(&g_rs_test, 0u, 5, 10, 0, VF_RS_KIND_ALU, 2u, VF_ALU_ADD);
     vf_rs_step(&g_rs_test);
     assert(vf_rs_get_visual_power(&g_rs_test, 0u, 1, 10, 0) == 200u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 2, 10, 0) == 15u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 3, 10, 0) == 14u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 4, 10, 0) == 14u);
-    assert(g_rs_test.net_val[alu] == 14u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 2, 10, 0) == 200u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 3, 10, 0) == 200u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 4, 10, 0) == 200u);
+    assert(g_rs_test.net_val[alu] == 200u);
 
     /* 2. Repeater side-lock + diode directionality */
     vf_rs_init(&g_rs_test);
@@ -277,7 +282,7 @@ static void test_8b_bus_mux_alu_reg(void) {
     vf_rs_step(&g_rs_test);
 
     assert(vf_rs_get_visual_power(&g_rs_test, 0u, 20, 10, 0) == 200u);
-    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 21, 10, 0) == 15u);
+    assert(vf_rs_get_visual_power(&g_rs_test, 0u, 21, 10, 0) == 200u);
     assert(vf_rs_get_visual_power(&g_rs_test, 0u, 10, 10, 1) == 0u);
     /* Isolated parallel bus MUST be in a separate island */
     assert(g_rs_test.island_id[par] != g_rs_test.island_id[src]);

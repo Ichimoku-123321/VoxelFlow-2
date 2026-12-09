@@ -1,4 +1,5 @@
 #include "vf_world_internal.h"
+#include "vf_cmd.h"
 
 stone_sec_t            *g_secs = NULL;
 int32_t                *g_hash = NULL;
@@ -553,16 +554,7 @@ static void init_block_defs(void) {
         const vf_rs_rt_spec_t *sp = &VF_RS_RT_SPECS[r];
         memset(&g_block_defs[rid], 0, sizeof(vf_block_def_t));
         set_block_def_tex_all(rid, sp->tex_off);
-        if (sp->rs_kind == VF_RS_KIND_PISTON || sp->rs_kind == VF_RS_KIND_STICKY_PISTON) {
-            g_block_defs[rid].tex_faces[0] = sp->tex_on;
-            g_block_defs[rid].tex_faces[1] = sp->tex_on;
-            g_block_defs[rid].tex_faces[2] = sp->tex_on;
-            g_block_defs[rid].tex_faces[3] = sp->tex_on;
-            g_block_defs[rid].tex_faces[4] = sp->tex_off;
-        } else if (sp->rs_kind == VF_RS_KIND_TNT) {
-            g_block_defs[rid].tex_faces[4] = sp->tex_on;
-            g_block_defs[rid].tex_faces[5] = sp->tex_on;
-        } else if (sp->rs_kind == VF_RS_KIND_OBSERVER) {
+        if (sp->rs_kind == VF_RS_KIND_OBSERVER) {
             g_block_defs[rid].tex_faces[0] = sp->tex_off;
             g_block_defs[rid].tex_faces[1] = sp->tex_on;
             g_block_defs[rid].tex_faces[2] = 1309u;
@@ -578,7 +570,7 @@ static void init_block_defs(void) {
         g_block_defs[rid].roughness_q8    = 140u;
         g_block_defs[rid].sound_group     = VF_SOUND_STONE;
         g_block_defs[rid].category        = VF_CAT_REDSTONE;
-        g_block_defs[rid].max_stack_shift = (r == 25u) ? 0u : 6u;
+        g_block_defs[rid].max_stack_shift = (sp->rs_kind == VF_RS_KIND_NONE) ? 0u : 6u;
         g_block_defs[rid].flags           = sp->is_cube ? (VF_BLK_F_SOLID | VF_BLK_F_OPAQUE | VF_BLK_F_SHADOW_OPAQUE)
                                                         : VF_BLK_F_CUSTOM_MODEL;
         if (sp->rs_kind == VF_RS_KIND_TORCH) {
@@ -1335,6 +1327,7 @@ void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, c
     g_inv_cursor = (vf_inv_slot_t){ 0, 0, 0 };
     g_inited = 1;
     load_world_file();
+    vf_cmd_init();
 }
 
 

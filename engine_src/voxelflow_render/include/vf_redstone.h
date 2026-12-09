@@ -31,8 +31,6 @@ extern "C" {
 #define VF_RS_WHEEL_MASK      63u
 #define VF_RS_MAX_EVENTS      4096u  /* 1 << 12 */
 #define VF_RS_ISLAND_BUDGET   256u   /* 1 << 8 ops/tick per island (anti-starvation) */
-#define VF_RS_PISTON_CD       4u     /* 1 << 2 ticks min between piston strokes */
-#define VF_RS_PISTON_MAX_PUSH 16u    /* 1 << 4 max blocks pushed per stroke */
 #define VF_RS_NONE            0xFFFFu
 
 #define VF_RS_OP_FLAG_8BIT        0x01u
@@ -49,16 +47,11 @@ enum {
     VF_RS_KIND_BUTTON        = 7u,  /* Timed pulse 15 (20/30 ticks) */
     VF_RS_KIND_PLATE         = 8u,  /* Pressure plate (entity on top -> 15) */
     VF_RS_KIND_OBSERVER      = 9u,  /* Block change -> 2-tick pulse 15 */
-    VF_RS_KIND_PISTON        = 10u, /* Push up to 16 blocks */
-    VF_RS_KIND_STICKY_PISTON = 11u, /* Push/pull */
-    VF_RS_KIND_LAMP          = 12u, /* Visual lamp */
-    VF_RS_KIND_DOOR          = 13u, /* Door / gate / trapdoor actuator */
-    VF_RS_KIND_TNT           = 14u, /* Ignites on rising edge */
+    /* 10..14 reserved (removed mechanical/vanilla actuators) */
     VF_RS_KIND_DAYLIGHT      = 15u, /* Reads sun time -> 0..15 */
     VF_RS_KIND_TARGET        = 16u, /* Target pulse */
     VF_RS_KIND_TRIPWIRE      = 17u, /* Tripwire hook */
-    VF_RS_KIND_NOTEBLOCK     = 18u, /* Note block actuator */
-    VF_RS_KIND_CONTAINER_IO  = 19u, /* Hopper lock / Dispenser / Dropper / Trapped chest */
+    /* 18..19 reserved */
     VF_RS_KIND_BUS           = 20u, /* 8B: 6-sided byte bus (0..255, dist=0, conn_mask) */
     VF_RS_KIND_MUX           = 21u, /* 8B: 0-tick combinational MUX (SEL ? B : A) */
     VF_RS_KIND_REG           = 22u, /* 8B: 1-byte edge-triggered Register (D, CLK, RST) */
@@ -183,6 +176,7 @@ typedef struct vf_rs_world {
     /* Flat net values & visual power cache (zero dirty_mesh!) */
     uint8_t  net_val[VF_RS_MAX_NETS];
     uint8_t  visual_power[VF_RS_MAX_NODES];
+    uint8_t  wire_dist[VF_RS_MAX_NODES];    /* 0..15 visual attenuation distance for dust render */
     uint8_t  ext_input[VF_RS_MAX_NODES];    /* Container fill / daylight / plate / lever / button */
     uint8_t  drum_port_out[64][8];          /* 8B: per-port N/S/E/W/U/D latched Drum outputs (stride 8 = 1<<3) */
     uint16_t used_nodes[VF_RS_MAX_NODES];   /* Dense island-grouped active node IDs */
@@ -372,12 +366,11 @@ static inline uint16_t vf_rs_set_node(vf_rs_world_t *rs, uint16_t body_id, int32
 }
 
 static inline int vf_rs_is_driver_kind(uint8_t k) {
-    /* Bitmask over kinds 0..24: all except NONE(0), WIRE(1), PISTON(10), STICKY(11), LAMP(12), DOOR(13), TNT(14), NOTEBLOCK(18), BUS(20) */
     const uint32_t DRV_MASK =
         (1u << VF_RS_KIND_BLOCK) | (1u << VF_RS_KIND_TORCH) | (1u << VF_RS_KIND_REPEATER) |
         (1u << VF_RS_KIND_COMPARATOR) | (1u << VF_RS_KIND_LEVER) | (1u << VF_RS_KIND_BUTTON) |
         (1u << VF_RS_KIND_PLATE) | (1u << VF_RS_KIND_OBSERVER) | (1u << VF_RS_KIND_DAYLIGHT) |
-        (1u << VF_RS_KIND_TARGET) | (1u << VF_RS_KIND_TRIPWIRE) | (1u << VF_RS_KIND_CONTAINER_IO) |
+        (1u << VF_RS_KIND_TARGET) | (1u << VF_RS_KIND_TRIPWIRE) |
         (1u << VF_RS_KIND_MUX) | (1u << VF_RS_KIND_REG) | (1u << VF_RS_KIND_ALU) | (1u << VF_RS_KIND_DRUM);
     return (k < 32u) ? (int)((DRV_MASK >> k) & 1u) : 0;
 }
@@ -390,7 +383,8 @@ static const uint8_t VF_RS_OPP[6]   = { 1u, 0u, 3u, 2u, 5u, 4u };
 static const uint8_t VF_RS_LEFT[4]  = { 3u, 2u, 0u, 1u };
 static const uint8_t VF_RS_RIGHT[4] = { 2u, 3u, 1u, 0u };
 
-/* Evaluate sink input power branchlessly from compiled (driver_net, dist, clamp/port) pairs */
+/* Evaluate sink input power branchlessly from compiled (driver_net, dist, port) pairs.
+ * Wire carries full 8-bit 0..255 with ZERO logical attenuation for 16 blocks (dist 0..15) and drops to 0 at 17th. */
 static inline uint8_t vf_rs_eval_slice(const vf_rs_world_t *rs, uint16_t start, uint8_t count) {
     uint8_t best = 0u;
     const vf_rs_drv_pair_t *dp = &rs->drivers[start];
@@ -405,19 +399,31 @@ static inline uint8_t vf_rs_eval_slice(const vf_rs_world_t *rs, uint16_t start, 
             uint8_t dv  = rs->drum_port_out[did & 63u][port];
             v = (uint8_t)((dv & ok) | (v & (uint8_t)~ok));
         }
-        uint8_t clamp = (uint8_t)(0u - (uint32_t)(meta >> 7u));
-        uint8_t v15   = (v > 15u) ? 15u : v;
-        v             = (uint8_t)((v15 & clamp) | (v & (uint8_t)~clamp));
-        uint8_t d     = dp[i].dist;
-        uint8_t att   = (v > d) ? (uint8_t)(v - d) : 0u;
-        best          = (att > best) ? att : best;
+        best = (v > best) ? v : best;
     }
     return best;
 }
 
-static inline uint8_t vf_rs_eval_slice_wire(const vf_rs_world_t *rs, uint16_t start, uint8_t count) {
-    uint8_t v = vf_rs_eval_slice(rs, start, count);
-    return (v > 15u) ? 15u : v;
+static inline uint8_t vf_rs_eval_slice_wire(const vf_rs_world_t *rs, uint16_t start, uint8_t count, uint8_t *out_dist) {
+    uint8_t best = 0u;
+    uint8_t min_d = 15u;
+    const vf_rs_drv_pair_t *dp = &rs->drivers[start];
+    for (uint8_t i = 0u; i < count; ++i) {
+        uint16_t dn   = dp[i].driver_net;
+        uint8_t  meta = dp[i]._pad;
+        uint8_t  port = (uint8_t)(meta & 7u);
+        uint8_t  v    = rs->net_val[dn];
+        if (port < 6u) {
+            uint8_t did = rs->drum_id[dn];
+            uint8_t ok  = (uint8_t)(0u - (uint32_t)(did < 64u));
+            uint8_t dv  = rs->drum_port_out[did & 63u][port];
+            v = (uint8_t)((dv & ok) | (v & (uint8_t)~ok));
+        }
+        if (v > 0u && dp[i].dist < min_d) min_d = dp[i].dist;
+        best = (v > best) ? v : best;
+    }
+    if (out_dist) *out_dist = (best > 0u) ? min_d : 15u;
+    return best;
 }
 
 /* Deduplicating driver-slot helper (prefers unclamped 8-bit bus over 4-bit clamped dust) */
@@ -641,11 +647,7 @@ static inline void vf_rs_step(vf_rs_world_t *rs) {
         }
     }
 
-    /* 5. Decay burnout counters & refresh visual_power[] over DENSE used_nodes[] only */
-    const uint32_t ACTUATOR_MASK =
-        (1u << VF_RS_KIND_LAMP) | (1u << VF_RS_KIND_DOOR) | (1u << VF_RS_KIND_PISTON) |
-        (1u << VF_RS_KIND_STICKY_PISTON) | (1u << VF_RS_KIND_TNT) |
-        (1u << VF_RS_KIND_NOTEBLOCK) | (1u << VF_RS_KIND_CONTAINER_IO);
+    /* 5. Decay burnout counters & refresh visual_power[] / wire_dist[] over DENSE used_nodes[] only */
     int decay_burn = ((rs->tick & 15u) == 0u);
 
     for (uint16_t ui = 0u; ui < rs->used_node_count; ++ui) {
@@ -655,17 +657,15 @@ static inline void vf_rs_step(vf_rs_world_t *rs) {
         rs->prev_state[id] = rs->state[id];
         uint8_t k = rs->kind[id];
         if (k == VF_RS_KIND_WIRE) {
-            uint8_t p = vf_rs_eval_slice_wire(rs, rs->drv_start[id], rs->drv_count[id]);
+            uint8_t wd = 15u;
+            uint8_t p = vf_rs_eval_slice_wire(rs, rs->drv_start[id], rs->drv_count[id], &wd);
             rs->visual_power[id] = p;
+            rs->wire_dist[id]    = wd;
             rs->state[id]        = p;
         } else if (k == VF_RS_KIND_BUS) {
             uint8_t p = vf_rs_eval_slice(rs, rs->drv_start[id], rs->drv_count[id]);
             rs->visual_power[id] = p;
             rs->state[id]        = p;
-        } else if (k < 32u && ((ACTUATOR_MASK >> k) & 1u)) {
-            uint8_t p = vf_rs_eval_slice(rs, rs->drv_start[id], rs->drv_count[id]);
-            rs->visual_power[id] = p;
-            if (k != VF_RS_KIND_CONTAINER_IO) rs->state[id] = p;
         } else {
             rs->visual_power[id] = rs->net_val[id];
         }

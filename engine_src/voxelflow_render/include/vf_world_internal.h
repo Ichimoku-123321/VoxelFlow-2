@@ -48,7 +48,8 @@
 #define VF_LIGHT_RT_COUNT  14u
 #define VF_BUCKET_RT_COUNT 12u
 #define VF_TOOL_RT_COUNT   7u
-#define VF_RS_RT_COUNT     26u
+#define VF_RS_RT_COUNT     20u
+#define VF_RS_PUNCHCARD_IDX 19u
 
 #define VF_FLUID_TEX_WATER      1020u
 #define VF_FLUID_TEX_LAVA       1021u
@@ -377,7 +378,7 @@ static inline int is_alloy_tool_item(uint16_t bid) {
     return (g_tool_rt_start > 0u && bid >= g_tool_rt_start && bid < g_tool_rt_start + VF_TOOL_CLASS_COUNT);
 }
 static inline int is_punch_card_item(uint16_t bid) {
-    return (g_rs_rt_start > 0u && bid == (uint16_t)(g_rs_rt_start + 25u));
+    return (g_rs_rt_start > 0u && bid == (uint16_t)(g_rs_rt_start + VF_RS_PUNCHCARD_IDX));
 }
 static inline int is_aux_flagged_item(uint16_t bid) {
     return is_shulker_block(bid) || is_alloy_tool_item(bid) || is_punch_card_item(bid);
@@ -401,22 +402,7 @@ static inline int is_rs_block(uint16_t bid) {
     return (g_rs_rt_start > 0u && bid >= g_rs_rt_start && bid < g_rs_rt_start + VF_RS_RT_COUNT);
 }
 static inline uint8_t rs_kind_for_block(uint16_t bid) {
-    if (is_rs_block(bid)) return VF_RS_RT_SPECS[bid - g_rs_rt_start].rs_kind;
-    if (bid > 0u && bid < g_block_def_count) {
-        const vf_block_def_t *d = &g_block_defs[bid];
-        if (d->category == VF_CAT_CONTAINER) {
-            uint8_t ct = get_block_cont_type(bid);
-            if (ct == VF_CONT_HOPPER || ct == VF_CONT_DISPENSER) return VF_RS_KIND_CONTAINER_IO;
-        }
-        if (d->category == VF_CAT_LIGHT) {
-            const char *nm = vf_stone_get_block_name(bid);
-            if (nm && strstr(nm, "redstone_lamp") != NULL) return VF_RS_KIND_LAMP;
-        }
-        if (d->category == VF_CAT_SHAPE && d->orient_mode == VF_SHAPE_TRAPDOOR) {
-            return VF_RS_KIND_DOOR;
-        }
-    }
-    return VF_RS_KIND_NONE;
+    return is_rs_block(bid) ? VF_RS_RT_SPECS[bid - g_rs_rt_start].rs_kind : VF_RS_KIND_NONE;
 }
 static inline uint64_t pack_blk_key(int32_t x, int32_t y, int32_t z) {
     return (((uint64_t)(uint32_t)(x + 0x100000) & 0x1FFFFFULL) << 42u)

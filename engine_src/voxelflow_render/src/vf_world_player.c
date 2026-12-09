@@ -1,4 +1,5 @@
 #include "vf_world_internal.h"
+#include "vf_cmd.h"
 
 dmg_slot_t    g_dmg_hp[SP_DMG_CAP];
 int32_t       g_destroy_tex[10] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
@@ -86,14 +87,6 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
         {
             uint16_t rcell = get_block_world(bx, by, bz);
             uint16_t rbid  = VF_CELL_ID(rcell);
-            int hit_door_top = 0;
-            if (rbid == VF_ST_AIR && by > 0) {
-                uint16_t bbelow = VF_CELL_ID(get_block_world(bx, by - 1, bz));
-                if (is_rs_block(bbelow) && VF_RS_RT_SPECS[bbelow - g_rs_rt_start].rs_kind == VF_RS_KIND_DOOR) {
-                    rbid = bbelow;
-                    hit_door_top = 1;
-                }
-            }
             if (step > 0 && is_rs_block(rbid) && !VF_RS_RT_SPECS[rbid - g_rs_rt_start].is_cube &&
                 VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind != VF_RS_KIND_TORCH) {
                 uint8_t rk = VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind;
@@ -113,14 +106,13 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
                 }
                 else if (rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU)
                                                       rbox = (vf_subbox_t){ 0, 0, 0, 16, 3, 16 };
-                else if (rk == VF_RS_KIND_DOOR)       rbox = (vf_subbox_t){ 0, 0, 0, 16, 16, 16 };
                 float ht = 0.0f;
                 int32_t hnx = prev_x - bx, hny = prev_y - by, hnz = prev_z - bz;
                 float hfx = 0.5f, hfy = 0.5f, hfz = 0.5f;
                 if (vf_ray_hit_subboxes(cam[0], cam[1], cam[2], dx, dy, dz, bx, by, bz,
                                         &rbox, 1u, MAX_DIST, &ht, &hnx, &hny, &hnz, &hfx, &hfy, &hfz)) {
                     g_hit_valid = 1;
-                    g_hit_x = bx; g_hit_y = hit_door_top ? (by - 1) : by; g_hit_z = bz;
+                    g_hit_x = bx; g_hit_y = by; g_hit_z = bz;
                     g_hit_nx = hnx; g_hit_ny = hny; g_hit_nz = hnz;
                     g_hit_fx = hfx; g_hit_fy = hfy; g_hit_fz = hfz;
                     return;
@@ -172,6 +164,7 @@ void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int dow
                    int toggle_fly, float yaw_deg, float pitch_deg, int render_dist_chunks)
 {
     if (!g_inited) return;
+    vf_cmd_drain_tick();
     if (frame_dt > 0.05f) frame_dt = 0.05f;
 
 

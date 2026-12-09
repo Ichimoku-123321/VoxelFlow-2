@@ -333,7 +333,7 @@ void vf_stone_place(void) {
     }
 
     /* 1r-card. Holding punch_card on babbage_drum swaps physical card; never places as block */
-    if (has_held && g_rs_rt_start > 0u && act->item_id == (uint16_t)(g_rs_rt_start + 25u)) {
+    if (has_held && g_rs_rt_start > 0u && is_punch_card_item(act->item_id)) {
         uint16_t rid = vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z);
         if (rid != VF_RS_NONE && g_rs.kind[rid] == VF_RS_KIND_DRUM) {
             uint8_t d = g_rs.drum_id[rid];
@@ -381,13 +381,7 @@ void vf_stone_place(void) {
                 g_rs.param[rid] ^= 1u;
                 g_rs.dirty_graph = 1u;
                 return;
-            } else if (rk == VF_RS_KIND_DOOR) {
-                uint16_t hbid = VF_CELL_ID(get_block_world(g_hit_x, g_hit_y, g_hit_z));
-                const char *dnm = vf_stone_get_block_name(hbid);
-                if (dnm && strstr(dnm, "iron_door") == NULL) {
-                    g_rs.param[rid] ^= 1u;
-                    return;
-                }
+
             } else if (rk == VF_RS_KIND_ALU) {
                 g_rs.param[rid] = (uint8_t)((g_rs.param[rid] + 1u) & 7u);
                 g_rs.dirty_graph = 1u;
@@ -399,9 +393,7 @@ void vf_stone_place(void) {
                     g_open_drum = (int)d;
                     return;
                 }
-            } else if (rk == VF_RS_KIND_NOTEBLOCK) {
-                g_rs.param[rid] = (uint8_t)((g_rs.param[rid] + 1u) % 25u);
-                return;
+
             }
         }
     }
@@ -684,7 +676,7 @@ void vf_stone_place(void) {
         /* Facing LUT: 0:N(-Z), 1:S(+Z), 2:E(+X), 3:W(-X), 4:U(+Y), 5:D(-Y) */
         uint8_t rfacing = (fabsf(lz) >= fabsf(lx)) ? ((lz < 0.0f) ? 0u : 1u) : ((lx >= 0.0f) ? 2u : 3u);
         uint8_t rk = rs_kind_for_block(place_blk);
-        if (rk == VF_RS_KIND_PISTON || rk == VF_RS_KIND_STICKY_PISTON || rk == VF_RS_KIND_OBSERVER) {
+        if (rk == VF_RS_KIND_OBSERVER) {
             if (g_last_pitch > 55.0f)       rfacing = 5u;
             else if (g_last_pitch < -55.0f) rfacing = 4u;
         } else if (rk == VF_RS_KIND_TORCH) {
