@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vf_stone_world.h"
-#include "vf_world_internal.h"
+#include "vf_app_internal.h"
 #include "vf_cmd.h"
 
 #include <assert.h>

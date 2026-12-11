@@ -1,4 +1,4 @@
-#include "vf_world_internal.h"
+#include "vf_app_internal.h"
 
 typedef struct vf_save_plyr_chunk {
     float         px, py, pz;

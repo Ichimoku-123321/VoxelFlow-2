@@ -19,36 +19,11 @@ extern "C" {
 #define VF_CHUNK_VOXELS     4096u   /* 16 * 16 * 16 */
 #define VF_WORLD_MAX_FACES  4194304u
 #define VF_MAX_GPU_LIGHTS   4096u
-#define VF_TEX_META_LAYERS  2048u
+#include "vf_ssot_ids.h"
 
-/* Per-layer GPU texture metadata (uint32_t g_tex_meta[2048], binding 13):
- *   bits 0..2 : light_profile (0=std, 1=metal, 2=soft_wrap, 3=emissive_soft, 4=emissive_bright)
- *   bit  3    : VF_TEX_META_SELECTIVE_EMISSIVE (flame/glass glows, wood/iron frame stays natural)
- *   bits 4..5 : uv_crop_mode for sub-voxels (0=none, 1=torch, 2=lantern, 3=candle)
- *   bit  6    : VF_TEX_META_IS_LAVA (lava fluid animation speed & flow stride) */
-#define VF_TEX_META_PROF_MASK          0x07u
-#define VF_TEX_META_SELECTIVE_EMISSIVE (1u << 3u)
-#define VF_TEX_META_UV_CROP_SHIFT      4u
-#define VF_TEX_META_UV_CROP_MASK       (3u << 4u)
-#define VF_TEX_META_UV_TORCH           (1u << 4u)
-#define VF_TEX_META_UV_LANTERN         (2u << 4u)
-#define VF_TEX_META_UV_CANDLE          (3u << 4u)
-#define VF_TEX_META_IS_LAVA            (1u << 6u)
+/* Moved to vf_ssot_ids.h */
 
-enum {
-    VF_LIGHT_PROF_STD             = 0u,
-    VF_LIGHT_PROF_METAL           = 1u,
-    VF_LIGHT_PROF_SOFT_WRAP       = 2u,
-    VF_LIGHT_PROF_EMISSIVE_SOFT   = 3u,
-    VF_LIGHT_PROF_EMISSIVE_BRIGHT = 4u
-};
-
-enum {
-    VF_UIMODE_ICON    = 0u,
-    VF_UIMODE_BLOCK3D = 1u,
-    VF_UIMODE_SLAB3D  = 2u,
-    VF_UIMODE_PLATE3D = 3u
-};
+/* Moved to vf_ssot_ids.h */
 
 enum {
     VF_LIGHT_SUN   = 0u,

@@ -25,15 +25,7 @@
 #define VF_BB_PORT_STRIDE      8u    /* 1 << 3 power-of-2 SoA stride (<< 3, zero mul-by-6) */
 
 /* 8B Procedural Texture Layer Map (1336..1351, 16 layers = 1 << 4) */
-#define VF_RS8B_TEX_BASE       1336u
-#define VF_RS8B_TEX_BUS_OFF    1336u
-#define VF_RS8B_TEX_BUS_ON     1337u
-#define VF_RS8B_TEX_MUX        1338u
-#define VF_RS8B_TEX_REG        1339u
-#define VF_RS8B_TEX_DRUM_SIDE  1340u
-#define VF_RS8B_TEX_DRUM_TOP   1341u
-#define VF_RS8B_TEX_PUNCHCARD  1342u
-#define VF_RS8B_TEX_ALU_BASE   1344u /* 1344..1351: 8 ALU modes (+ - & | ^ < > =) */
+#include "vf_ssot_ids.h"
 
 /* Exactly 16 opcodes (4-bit: 0..15) */
 enum {

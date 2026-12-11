@@ -36,30 +36,7 @@ extern "C" {
 #define VF_RS_OP_FLAG_8BIT        0x01u
 #define VF_RS_OP_FLAG_CYCLE_BREAK 0x80u /* Kahn detected 0-tick combinational loop */
 
-enum {
-    VF_RS_KIND_NONE          = 0u,
-    VF_RS_KIND_WIRE          = 1u,  /* Redstone dust (compiled into driver pairs) */
-    VF_RS_KIND_BLOCK         = 2u,  /* Constant 15 source */
-    VF_RS_KIND_TORCH         = 3u,  /* NOT gate (2-tick delay + burnout) */
-    VF_RS_KIND_REPEATER      = 4u,  /* Diode + 2/4/6/8-tick delay + side lock */
-    VF_RS_KIND_COMPARATOR    = 5u,  /* Container/rear read + compare/subtract */
-    VF_RS_KIND_LEVER         = 6u,  /* Toggle 0 / 15 */
-    VF_RS_KIND_BUTTON        = 7u,  /* Timed pulse 15 (20/30 ticks) */
-    VF_RS_KIND_PLATE         = 8u,  /* Pressure plate (entity on top -> 15) */
-    VF_RS_KIND_OBSERVER      = 9u,  /* Block change -> 2-tick pulse 15 */
-    /* 10..14 reserved (removed mechanical/vanilla actuators) */
-    VF_RS_KIND_DAYLIGHT      = 15u, /* Reads sun time -> 0..15 */
-    VF_RS_KIND_TARGET        = 16u, /* Target pulse */
-    VF_RS_KIND_TRIPWIRE      = 17u, /* Tripwire hook */
-    /* 18..19 reserved */
-    VF_RS_KIND_BUS           = 20u, /* 8B: 6-sided byte bus (0..255, dist=0, conn_mask) */
-    VF_RS_KIND_MUX           = 21u, /* 8B: 0-tick combinational MUX (SEL ? B : A) */
-    VF_RS_KIND_REG           = 22u, /* 8B: 1-byte edge-triggered Register (D, CLK, RST) */
-    VF_RS_KIND_ALU           = 23u, /* 8B: 0-tick combinational 8-mode ALU (mod 256 + CMP) */
-    VF_RS_KIND_DRUM          = 24u, /* 8B: Babbage Analytical Drum (6-port controller) */
-    VF_RS_KIND_ANCHOR        = 25u, /* 8D-1: 6-DOF Subspace Anchor (Mag-Lock consumer) */
-    VF_RS_KIND_HINGE         = 26u  /* 8D-1: 360-deg Servo/Motor Hinge (8-bit consumer) */
-};
+#include "vf_ssot_ids.h"
 
 enum {
     VF_RS_OP_NOP        = 0u,

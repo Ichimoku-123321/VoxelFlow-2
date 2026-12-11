@@ -1,36 +1,8 @@
-#include "vf_world_internal.h"
+#include "vf_redstone_internal.h"
 
-uint16_t            g_rs_rt_start = 0u;
 vf_rs_world_t       g_rs;
 vf_punchcard_pool_t g_bb_cards;
 vf_drum_pool_t      g_bb_drums;
-int                 g_open_drum = -1;
-int                 g_bb_tex_uploaded = 0;
-
-const vf_rs_rt_spec_t VF_RS_RT_SPECS[VF_RS_RT_COUNT] = {
-    { "redstone_wire",        1296u, 1296u, VF_RS_KIND_WIRE,          0u },
-    { "redstone_block",       1297u, 1297u, VF_RS_KIND_BLOCK,         1u },
-    { "redstone_torch",       1298u, 1299u, VF_RS_KIND_TORCH,         0u },
-    { "repeater",             1300u, 1301u, VF_RS_KIND_REPEATER,      0u },
-    { "comparator",           1302u, 1303u, VF_RS_KIND_COMPARATOR,    0u },
-    { "lever",                1304u, 1304u, VF_RS_KIND_LEVER,         0u },
-    { "stone_button",         1305u, 1305u, VF_RS_KIND_BUTTON,        0u },
-    { "oak_button",           1306u, 1306u, VF_RS_KIND_BUTTON,        0u },
-    { "stone_pressure_plate", 1305u, 1305u, VF_RS_KIND_PLATE,         0u },
-    { "oak_pressure_plate",   1306u, 1306u, VF_RS_KIND_PLATE,         0u },
-    { "observer",             1307u, 1308u, VF_RS_KIND_OBSERVER,      1u },
-    { "daylight_detector",    1316u, 1316u, VF_RS_KIND_DAYLIGHT,      1u },
-    { "target",               1317u, 1317u, VF_RS_KIND_TARGET,        1u },
-    { "tripwire_hook",        1318u, 1318u, VF_RS_KIND_TRIPWIRE,      0u },
-    { "redstone_bus",         VF_RS8B_TEX_BUS_OFF,  VF_RS8B_TEX_BUS_ON,   VF_RS_KIND_BUS,  0u },
-    { "redstone_mux",         VF_RS8B_TEX_MUX,      VF_RS8B_TEX_MUX,      VF_RS_KIND_MUX,  0u },
-    { "redstone_reg",         VF_RS8B_TEX_REG,      VF_RS8B_TEX_REG,      VF_RS_KIND_REG,  0u },
-    { "redstone_alu",         VF_RS8B_TEX_ALU_BASE, VF_RS8B_TEX_ALU_BASE, VF_RS_KIND_ALU,  0u },
-    { "babbage_drum",         VF_RS8B_TEX_DRUM_SIDE,VF_RS8B_TEX_DRUM_TOP, VF_RS_KIND_DRUM, 1u },
-    { "punch_card",           VF_RS8B_TEX_PUNCHCARD,VF_RS8B_TEX_PUNCHCARD,VF_RS_KIND_NONE,   0u },
-    { "subspace_anchor",      VF_RS8B_TEX_ANCHOR,   VF_RS8B_TEX_ANCHOR,   VF_RS_KIND_ANCHOR, 1u },
-    { "hinge_360",            VF_RS8B_TEX_HINGE,    VF_RS8B_TEX_HINGE,    VF_RS_KIND_HINGE,  1u }
-};
 
 
 void vf_rs_compile_dirty(vf_rs_world_t *rs) {
@@ -428,12 +400,12 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
 
 void bb_ensure_procedural_textures(void) {
     if (g_bb_tex_uploaded) return;
-    if (!vf_stone_is_gl_ok()) return;
+    if (!g_vf_hooks.is_vk_active || !g_vf_hooks.is_vk_active()) return;
     uint8_t rgba16[16u * 16u * 4u];
     for (uint32_t layer = VF_RS8B_TEX_BASE; layer < VF_RS8B_TEX_BASE + 16u; ++layer) {
         vf_bb_gen_tex16(layer, rgba16);
-        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
-        vf_ui_upload_icon_tex(layer, rgba16);
+        if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
     }
     /* Procedural 16x16 textures for subspace_anchor (1352) & hinge_360 (1353) — steel/titanium + cyan/gold axis markers */
     for (int kind = 0; kind < 2; ++kind) {
@@ -461,8 +433,8 @@ void bb_ensure_procedural_textures(void) {
                 px[3] = 255u;
             }
         }
-        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
-        vf_ui_upload_icon_tex(layer, rgba16);
+        if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
     }
     g_bb_tex_uploaded = 1;
 }
@@ -484,7 +456,7 @@ void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
         }
     }
     if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_HINGE && rk != VF_RS_KIND_HINGE) {
-        vf_body_detach_hinge_node(prev_id);
+        if (g_vf_hooks.on_hinge_detach) g_vf_hooks.on_hinge_detach(prev_id);
     }
     uint16_t nid = vf_rs_set_node(&g_rs, body_id, wx, wy, wz, rk, meta & 7u, param);
     if (nid != VF_RS_NONE && rk == VF_RS_KIND_DRUM && g_rs.drum_id[nid] == 0xFFu) {
@@ -499,7 +471,7 @@ void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
         }
     }
     if (nid != VF_RS_NONE && rk == VF_RS_KIND_HINGE && prev_id != nid) {
-        (void)vf_body_attach_hinge(body_id, wx, wy, wz, meta & 7u, nid);
+        if (g_vf_hooks.on_hinge_attach) g_vf_hooks.on_hinge_attach(body_id, wx, wy, wz, meta & 7u, nid);
     }
 
     /* Notify adjacent Observers looking at (wx, wy, wz) -> 2-tick pulse 15 */
@@ -523,9 +495,11 @@ void rs_step_world(void) {
     bb_ensure_procedural_textures();
     if (g_rs.node_count == 0u) return;
     vf_rs_compile_dirty(&g_rs);
-    int32_t pbx = (int32_t)floorf(g_phys.tiles[0].px[0]);
-    int32_t pby = (int32_t)floorf(g_phys.tiles[0].py[0] + 0.05f);
-    int32_t pbz = (int32_t)floorf(g_phys.tiles[0].pz[0]);
+    float ppos[3] = { 0.0f, 0.0f, 0.0f };
+    if (g_vf_hooks.get_player_pos) g_vf_hooks.get_player_pos(ppos);
+    int32_t pbx = (int32_t)floorf(ppos[0]);
+    int32_t pby = (int32_t)floorf(ppos[1] + 0.05f);
+    int32_t pbz = (int32_t)floorf(ppos[2]);
 
     /* Refresh external sensors (daylight, pressure plates, tripwire, comparator container read) */
     uint8_t sun_lvl = (g_time_u < 0.666f) ? (uint8_t)(15.0f * sinf(g_time_u * 4.712389f)) : 0u;

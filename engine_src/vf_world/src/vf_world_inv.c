@@ -37,7 +37,7 @@ void vf_stone_inv_get_all(vf_inv_slot_t out36[36], vf_inv_slot_t *out_cursor) {
 void drop_items_world(uint16_t item_id, uint8_t count) {
     if (item_id == VF_ST_AIR || item_id >= g_block_def_count || count == 0) return;
     float cam[3];
-    get_cam_eye(cam);
+    if (g_vf_hooks.get_cam_eye) g_vf_hooks.get_cam_eye(cam); else { cam[0] = cam[1] = cam[2] = 0.0f; }
     float yr = g_last_yaw * 0.0174532925f, pr = g_last_pitch * 0.0174532925f;
     float cp = cosf(pr);
     float dx = -sinf(yr) * cp, dy = -sinf(pr), dz = cosf(yr) * cp;
@@ -45,13 +45,11 @@ void drop_items_world(uint16_t item_id, uint8_t count) {
     for (uint8_t k = 0; k < count; ++k) {
         float jx = ((float)((k * 73u) & 31u) / 31.0f - 0.5f) * 0.6f;
         float jz = ((float)((k * 137u) & 31u) / 31.0f - 0.5f) * 0.6f;
-        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
-                                        cam[0] + dx * 0.7f, cam[1] - 0.2f + dy * 0.7f, cam[2] + dz * 0.7f,
-                                        dx * 12.0f + jx, dy * 12.0f + 2.2f, dz * 12.0f + jz,
-                                        0.22f, 0.44f, 5.0f, 0.45f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-        if (bid != UINT32_MAX) {
-            g_phys.tiles[bid >> 3u].item_id[bid & 7u] = item_id;
-            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.50f;
+        if (g_vf_hooks.spawn_dropped_item) {
+            g_vf_hooks.spawn_dropped_item(item_id, tex, 1u, 0u, 0u,
+                                          cam[0] + dx * 0.7f, cam[1] - 0.2f + dy * 0.7f, cam[2] + dz * 0.7f,
+                                          dx * 12.0f + jx, dy * 12.0f + 2.2f, dz * 12.0f + jz,
+                                          0.22f, 0.44f, 5.0f, 0.45f, 0.7f, 0.50f, VF_DROP_F_GRAVITY);
         }
     }
 }
@@ -401,19 +399,16 @@ void vf_stone_throw_item(float yaw_deg, float pitch_deg) {
     vf_inv_slot_t *act = &g_inv[g_selected];
     if (act->item_id == VF_ST_AIR || act->item_id >= g_block_def_count || act->count == 0) return;
     float cam[3];
-    get_cam_eye(cam);
+    if (g_vf_hooks.get_cam_eye) g_vf_hooks.get_cam_eye(cam); else { cam[0] = cam[1] = cam[2] = 0.0f; }
     float yr = yaw_deg * 0.0174532925f, pr = pitch_deg * 0.0174532925f;
     float cp = cosf(pr);
     float dx = -sinf(yr) * cp, dy = -sinf(pr), dz = cosf(yr) * cp;
     uint16_t tex = vf_stone_get_tool_tex(act->item_id, act->flags);
-    uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
-                                    cam[0] + dx * 0.7f, cam[1] - 0.2f + dy * 0.7f, cam[2] + dz * 0.7f,
-                                    dx * 16.0f, dy * 16.0f + 2.5f, dz * 16.0f,
-                                    0.22f, 0.44f, 5.0f, 0.45f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-    if (bid != UINT32_MAX) {
-        g_phys.tiles[bid >> 3u].item_id[bid & 7u] = act->item_id;
-        g_phys.tiles[bid >> 3u].item_count[bid & 7u] = is_aux_flagged_item(act->item_id) ? act->flags : 1u;
-        g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.40f; /* Q-throw pickup cooldown */
+    if (g_vf_hooks.spawn_dropped_item) {
+        g_vf_hooks.spawn_dropped_item(act->item_id, tex, 1u, 1u, (uint8_t)(is_aux_flagged_item(act->item_id) ? act->flags : 1u),
+                                      cam[0] + dx * 0.7f, cam[1] - 0.2f + dy * 0.7f, cam[2] + dz * 0.7f,
+                                      dx * 16.0f, dy * 16.0f + 2.5f, dz * 16.0f,
+                                      0.22f, 0.44f, 5.0f, 0.45f, 0.7f, 0.40f, VF_DROP_F_GRAVITY);
     }
     act->count--;
     if (act->count == 0) { act->item_id = VF_ST_AIR; act->flags = 0u; }

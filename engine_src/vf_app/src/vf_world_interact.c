@@ -1,4 +1,4 @@
-#include "vf_world_internal.h"
+#include "vf_app_internal.h"
 
 void vf_stone_mine_hold(int lmb_down, float dt) {
     static int     mining_active = 0;

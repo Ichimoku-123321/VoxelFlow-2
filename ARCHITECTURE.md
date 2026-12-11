@@ -10,8 +10,8 @@ Read this file first before modifying any code.
 
 ## The 5 Iron Laws
 1. **Strict Acyclic DAG (top-down only):**
-   `vf_app (L4) -> vf_render (L3) -> [vf_redstone | vf_physics] (L2) -> vf_world (L1) -> vf_core (L0)`
-   Lower layers NEVER `#include` higher layers. Sibling L2 domains NEVER reach into each other's internals; `vf_app` wires them together.
+   `vf_app (L5) -> vf_render (L4) -> vf_physics (L3) -> vf_redstone (L2) -> vf_world (L1) -> vf_core (L0)`
+   Lower layers NEVER `#include` higher layers. Upward notifications use `vf_world_hooks_t` registered exclusively by `vf_app`.
 2. **Single Owner per State:** `vf_world` owns `g_secs`/containers/save, `vf_redstone` owns `g_rs`/Babbage drums, `vf_physics` owns `g_phys`/`g_bodies`, `vf_render` owns `g_vk`/UI, `vf_app` owns `g_cmd`/interact/FFM.
 3. **SSOT:** Block properties, shapes, and texture layers live ONLY in `vf_block_def_t` + GPU `ssbo_tex_meta` (binding 13).
 4. **Pure Vulkan 1.3:** All shaders live in `engine_src/vf_render/shaders/vk/` and compile to `vf_vk_spv.h`.

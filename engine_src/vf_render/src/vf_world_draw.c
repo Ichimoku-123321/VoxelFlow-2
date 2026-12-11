@@ -1,4 +1,6 @@
-#include "vf_world_internal.h"
+#include "vf_render_internal.h"
+
+vf_draw_indirect_cmd_t *g_cmds = NULL;
 
 static void mat4_mul(float out[16], const float a[16], const float b[16]) {
     for (int c = 0; c < 4; ++c) {

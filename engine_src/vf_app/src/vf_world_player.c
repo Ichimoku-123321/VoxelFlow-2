@@ -1,56 +1,9 @@
-#include "vf_world_internal.h"
-#include "vf_cmd.h"
+#include "vf_app_internal.h"
 
-dmg_slot_t    g_dmg_hp[SP_DMG_CAP];
-int32_t       g_destroy_tex[10] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
-
-float         g_accum = 0.0f;
-int           g_prev_jump_tick = 0;
-uint32_t      g_space_tap_ticks = 0;
-uint64_t      g_world_tick = 0;
-float         g_time_u = 0.0f;
-float         g_time_scale = 1.0f;
-double        g_moon_sec = 0.0;
-float         g_sky_clear[3] = { 0.48f, 0.70f, 0.96f };
-float         g_blur_amount = 0.0f;
-int           g_selected = 0;
-int           g_creative_mode = 0;
-float         g_mine_prog_ui = 0.0f;
-vf_inv_slot_t g_inv[36];
-vf_inv_slot_t g_inv_cursor;
-int           g_hit_valid = 0;
-int32_t       g_hit_x = 0, g_hit_y = 0, g_hit_z = 0;
-int32_t       g_hit_nx = 0, g_hit_ny = 0, g_hit_nz = 0;
-float         g_hit_fx = 0.0f, g_hit_fy = 0.0f, g_hit_fz = 0.0f;
-float         g_cam_step_offset = 0.0f;
-int           g_player_sneaking = 0;
-float         g_last_yaw = 0.0f, g_last_pitch = 0.0f;
-
-void vf_stone_set_destroy_stages(const int32_t stages10[10]) {
-    if (!stages10) return;
-    for (int i = 0; i < 10; ++i) g_destroy_tex[i] = stages10[i];
-}
+/* Session state globals moved to vf_world/src/vf_world_state.c */
 
 
-void get_cam_eye_interp(float out[3], float alpha) {
-    const vf_phys_tile8_t *t = &g_phys.tiles[0];
-    float px = t->prev_px[0] + (t->px[0] - t->prev_px[0]) * alpha;
-    float py = t->prev_py[0] + (t->py[0] - t->prev_py[0]) * alpha;
-    float pz = t->prev_pz[0] + (t->pz[0] - t->prev_pz[0]) * alpha;
-    float def = t->deform[0];
-    float eye_y = py + (g_player_sneaking ? 1.40f : 1.62f) * (1.0f + def) + g_cam_step_offset;
-
-    /* Camera hitbox clamp (0.22m margin from solid walls/ceiling) */
-    int32_t bx = (int32_t)floorf(px), by = (int32_t)floorf(eye_y), bz = (int32_t)floorf(pz);
-    if (is_world_solid_1bit(bx, by, bz)) {
-        eye_y = py + 1.40f;
-    }
-    out[0] = px; out[1] = eye_y; out[2] = pz;
-}
-
-void get_cam_eye(float out[3]) {
-    get_cam_eye_interp(out, 1.0f);
-}
+/* get_cam_eye_interp / get_cam_eye moved to vf_physics/src/vf_world_phys_glue.c */
 
 static void update_raycast(float yaw_deg, float pitch_deg) {
     float cam[3];
@@ -417,42 +370,9 @@ void vf_stone_get_pos(float out3[3]) {
 int   vf_stone_get_sec_count(void)  { return (int)g_sec_cnt; }
 int   vf_stone_is_gl_ok(void)       { return vf_vk_is_active(); }
 int   vf_stone_is_flying(void)      { return (g_phys.tiles[0].flags[0] & VF_BODY_FLAG_FLY) ? 1 : 0; }
-void  vf_stone_toggle_creative(void){ g_creative_mode = !g_creative_mode; }
-int   vf_stone_is_creative(void)    { return g_creative_mode; }
-int   vf_stone_get_dyn_light_shift(void) { return g_dyn_light_shift; }
-void  vf_stone_set_dyn_light_shift(int shift) { g_dyn_light_shift = (shift < 2) ? 2 : ((shift > 7) ? 7 : shift); }
-float vf_stone_get_mine_progress(void) { return g_mine_prog_ui; }
 
-void vf_stone_drop_all_blocks_burst(void) {
-    if (!g_inited) return;
-    float cam[3];
-    get_cam_eye(cam);
-    uint32_t spawned = 0u;
-    for (uint32_t bid = 1u; bid < g_block_def_count; ++bid) {
-        const vf_block_def_t *def = &g_block_defs[bid];
-        if (def->base_block_id != 0u && def->base_block_id != (uint16_t)bid) continue;
-        float ang = (float)spawned * 2.39996323f; /* Golden angle 360-deg spiral */
-        float spd = 5.0f + (float)((spawned * 37u) & 63u) * (10.0f / 63.0f);
-        float vy  = 3.5f + (float)((spawned * 19u) & 31u) * (8.5f / 31.0f);
-        float vx  = cosf(ang) * spd;
-        float vz  = sinf(ang) * spd;
-        uint16_t tex = def->tex_faces[0];
-        uint32_t id = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
-                                       cam[0] + cosf(ang) * 0.45f, cam[1] - 0.15f, cam[2] + sinf(ang) * 0.45f,
-                                       vx, vy, vz,
-                                       0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-        if (id == UINT32_MAX) break;
-        uint32_t sh = def->max_stack_shift ? (uint32_t)def->max_stack_shift : 6u;
-        uint32_t cap = (sh > 6u) ? 64u : (1u << sh);
-        g_phys.tiles[id >> 3u].item_id[id & 7u]    = (uint16_t)bid;
-        g_phys.tiles[id >> 3u].item_count[id & 7u] = (uint8_t)cap;
-        g_phys.tiles[id >> 3u].rest_timer[id & 7u] = 2.0f; /* Let fountain explode before magnet pickup */
-        spawned++;
-    }
-    fprintf(stdout, "[VoxelFlow][CrashTest] Burst spawned %u full stacks (active bodies=%u/%u)\n",
-            spawned, g_phys.body_count, (unsigned)VF_PHYS_MAX_BODIES);
-    fflush(stdout);
-}
+/* vf_stone_drop_all_blocks_burst moved to vf_physics/src/vf_world_phys_glue.c */
+
 int   vf_stone_get_body_count(void) { return (int)g_phys.body_count; }
 float vf_stone_get_durability(void) { return g_phys.tiles[0].durability[0]; }
 

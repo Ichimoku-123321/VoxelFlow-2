@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "vf_world_internal.h"
+#include "vf_physics_internal.h"
 #include "vf_subspace.h"
 
 #include <math.h>

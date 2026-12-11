@@ -380,63 +380,7 @@ uint32_t build_flora_instances(vf_flora_inst_t *out, uint32_t max_cnts, const fl
 }
 
 
-void step_fluid_physics(int jump_up, int is_fly) {
-    for (uint32_t id = 0u; id < g_phys.body_count; ++id) {
-        vf_phys_tile8_t *t = &g_phys.tiles[id >> 3u];
-        uint32_t ln = id & 7u;
-        if (!(t->flags[ln] & VF_PHYS_FLAG_ACTIVE)) continue;
-        if (id == 0u && is_fly) continue;
-
-        int32_t bx = (int32_t)floorf(t->px[ln]);
-        int32_t by = (int32_t)floorf(t->py[ln] + 0.25f);
-        int32_t bz = (int32_t)floorf(t->pz[ln]);
-        uint8_t fl = get_fluid_world(bx, by, bz);
-        uint32_t fty = VF_FLUID_TYPE(fl);
-
-        if (fty == VF_FLUID_WATER) {
-            /* Compute branchless-style horizontal flow gradient from 4 neighbors */
-            int32_t clvl = (int32_t)(VF_FLUID_FALL(fl) ? 0u : VF_FLUID_LVL(fl));
-            static const int8_t FD[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-            float fx = 0.0f, fz = 0.0f;
-            for (int d = 0; d < 4; ++d) {
-                uint8_t nf = get_fluid_world(bx + FD[d][0], by, bz + FD[d][1]);
-                if (VF_FLUID_TYPE(nf) == VF_FLUID_WATER) {
-                    int32_t nlvl = (int32_t)(VF_FLUID_FALL(nf) ? 0u : VF_FLUID_LVL(nf));
-                    float diff = (float)(nlvl - clvl);
-                    fx += (float)FD[d][0] * diff;
-                    fz += (float)FD[d][1] * diff;
-                }
-            }
-            float flen = sqrtf(fx * fx + fz * fz);
-            if (flen > 0.01f) {
-                float push = (id == 0u) ? 0.22f : 0.34f;
-                t->vx[ln] += (fx / flen) * push;
-                t->vz[ln] += (fz / flen) * push;
-            }
-            t->vx[ln] *= 0.88f;
-            t->vz[ln] *= 0.88f;
-            if (id == 0u) {
-                if (jump_up) t->vy[ln] = 4.2f;
-                else         t->vy[ln] = (t->vy[ln] < -2.2f) ? -2.2f : (t->vy[ln] * 0.86f + 0.14f);
-            } else {
-                /* Dropped items gently bob & float along water streams into hoppers! */
-                t->vy[ln] = t->vy[ln] * 0.80f + 0.32f;
-                if (t->vy[ln] > 1.8f) t->vy[ln] = 1.8f;
-            }
-        } else if (fty == VF_FLUID_LAVA) {
-            t->vx[ln] *= 0.62f;
-            t->vz[ln] *= 0.62f;
-            t->vy[ln] = (id == 0u && jump_up) ? 2.4f : (t->vy[ln] * 0.72f);
-            if (t->vy[ln] < -1.4f) t->vy[ln] = -1.4f;
-        } else if (g_powder_snow_id > 0u && VF_CELL_ID(get_block_world(bx, by, bz)) == g_powder_snow_id) {
-            t->vx[ln] *= 0.65f;
-            t->vz[ln] *= 0.65f;
-            if (id == 0u && jump_up) t->vy[ln] = 2.6f;
-            else if (t->vy[ln] < -1.5f) t->vy[ln] = -1.5f;
-        }
-    }
-}
-
+/* step_fluid_physics moved to vf_physics/src/vf_world_phys_glue.c */
 
 void step_gravity_queue(void) {
     uint32_t count = (g_grav_tail - g_grav_head) & VF_GRAV_Q_MASK;
@@ -453,15 +397,12 @@ void step_gravity_queue(void) {
         if (gblk == VF_ST_AIR || gblk >= g_block_def_count) continue;
         set_block_world(e.x, e.y, e.z, VF_ST_AIR);
         uint16_t gtex = g_block_defs[gblk].tex_faces[0];
-        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, gtex,
-                                        (float)e.x + 0.5f, (float)e.y, (float)e.z + 0.5f,
-                                        0.0f, -0.5f, 0.0f,
-                                        0.48f, 0.96f, 20.0f, 0.05f, 0.9f, 50.0f, -1.0f,
-                                        VF_PHYS_FLAG_GRAVITY | VF_PHYS_FLAG_BAKE_ON_REST);
-        if (bid != UINT32_MAX) {
-            g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = gblk;
-            g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
-            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.85f;
+        if (g_vf_hooks.spawn_dropped_item) {
+            g_vf_hooks.spawn_dropped_item(gblk, gtex, 1u, 1u, 1u,
+                                          (float)e.x + 0.5f, (float)e.y, (float)e.z + 0.5f,
+                                          0.0f, -0.5f, 0.0f,
+                                          0.48f, 0.96f, 20.0f, 0.05f, 0.9f, 0.85f,
+                                          VF_DROP_F_GRAVITY | VF_DROP_F_BAKE_ON_REST);
         }
     }
 }

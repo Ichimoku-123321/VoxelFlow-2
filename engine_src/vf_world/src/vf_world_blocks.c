@@ -1,9 +1,7 @@
 #include "vf_world_internal.h"
-#include "vf_cmd.h"
 
 stone_sec_t            *g_secs = NULL;
 int32_t                *g_hash = NULL;
-vf_draw_indirect_cmd_t *g_cmds = NULL;
 uint32_t                g_sec_cnt = 0;
 uint32_t                g_face_cursor = 0;
 uint16_t                g_tex[VF_ST_COUNT] = { 0 };
@@ -12,7 +10,6 @@ int                     g_dirty_disk = 0;
 int                     g_occ_dirty = 1;
 char                    g_save_path[512] = "world.vfs";
 
-vf_phys_world_t         g_phys;
 
 vf_block_def_t          g_block_defs[VF_MAX_BLOCK_DEFS];
 uint32_t                g_block_def_count = 0;
@@ -1013,8 +1010,8 @@ void set_block_body(uint16_t bid, int32_t lx, int32_t ly, int32_t lz, uint16_t c
     if (y == 15u) mark_dirty_neighbor_body(bid, sx, sy + 1, sz);
     if (z == 0u)  mark_dirty_neighbor_body(bid, sx, sy, sz - 1);
     if (z == 15u) mark_dirty_neighbor_body(bid, sx, sy, sz + 1);
-    vf_body_recompute_bounds(bid, lx, ly, lz, old_cell, cell);
-    rs_sync_block_at_body(bid, lx, ly, lz, cell);
+    if (g_vf_hooks.on_body_block_changed) g_vf_hooks.on_body_block_changed(bid, lx, ly, lz, old_cell, cell);
+    if (g_vf_hooks.on_block_changed)      g_vf_hooks.on_block_changed(bid, lx, ly, lz, cell);
 }
 
 void set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk) {
@@ -1055,7 +1052,7 @@ void set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk) {
     if (lz == 0)  mark_dirty_neighbor(sx, sy, sz - 1);
     if (lz == 15) mark_dirty_neighbor(sx, sy, sz + 1);
 
-    rs_sync_block_at(wx, wy, wz, blk);
+    if (g_vf_hooks.on_block_changed) g_vf_hooks.on_block_changed(0u, wx, wy, wz, blk);
 
     /* 1-bit O(1) neighbor triggers without reading neighbor block tables */
     if (blk == VF_ST_AIR) {
@@ -1068,11 +1065,12 @@ void set_block_world(int32_t wx, int32_t wy, int32_t wz, uint16_t blk) {
             int32_t tx = wx + SUP_D[k][0], ty = wy + SUP_D[k][1], tz = wz + SUP_D[k][2];
             if (world_has_support_bit(tx, ty, tz)) {
                 set_block_world(tx, ty, tz, VF_ST_AIR);
-                uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, g_tex[VF_ST_TORCH],
-                                                (float)tx + 0.5f, (float)ty + 0.25f, (float)tz + 0.5f,
-                                                0.0f, 2.2f, 0.0f,
-                                                0.16f, 0.35f, 2.0f, 0.3f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-                if (bid != UINT32_MAX) g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.20f;
+                if (g_vf_hooks.spawn_dropped_item) {
+                    g_vf_hooks.spawn_dropped_item(0u, g_tex[VF_ST_TORCH], 0u, 0u, 0u,
+                                                  (float)tx + 0.5f, (float)ty + 0.25f, (float)tz + 0.5f,
+                                                  0.0f, 2.2f, 0.0f,
+                                                  0.16f, 0.35f, 2.0f, 0.3f, 0.7f, 0.20f, VF_DROP_F_GRAVITY);
+                }
             }
         }
     }
@@ -1128,38 +1126,7 @@ void on_world_impact(int32_t wx, int32_t wy, int32_t wz, float kinetic_energy) {
     }
 }
 
-void on_body_bake(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
-                         float px, float py, float pz, float rot_y) {
-    (void)kind; (void)rot_y;
-    int32_t wx = (int32_t)floorf(px);
-    int32_t wy = (int32_t)floorf(py + 0.1f);
-    int32_t wz = (int32_t)floorf(pz);
-    uint16_t blk = g_phys.tiles[body_id >> 3u].item_id[body_id & 7u];
-    if (blk == VF_ST_AIR || blk >= g_block_def_count) {
-        blk = VF_ST_STONE;
-        if (tex_layer == g_tex[VF_ST_DIRT])   blk = VF_ST_DIRT;
-        if (tex_layer == g_tex[VF_ST_COBBLE]) blk = VF_ST_COBBLE;
-        if (tex_layer == g_tex[VF_ST_SAND])   blk = VF_ST_SAND;
-    }
-    if (world_has_support_bit(wx, wy, wz)) {
-        uint16_t drop_id = g_block_defs[blk].drop_item_id;
-        if (drop_id == VF_ST_AIR || drop_id >= g_block_def_count) drop_id = blk;
-        uint16_t dtex = g_block_defs[drop_id].tex_faces[0];
-        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, dtex,
-                                        (float)wx + 0.5f, (float)wy + 0.25f, (float)wz + 0.5f,
-                                        0.0f, 2.2f, 0.0f,
-                                        0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-        if (bid != UINT32_MAX) {
-            g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = drop_id;
-            g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
-            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.20f;
-        }
-    } else if (get_block_world(wx, wy, wz) == VF_ST_AIR) {
-        set_block_world(wx, wy, wz, blk);
-    }
-}
-
-
+/* on_body_bake moved to vf_physics/src/vf_world_phys_glue.c */
 
 uint16_t find_blk_by_name(const char *nm) {
     if (!nm) return 0u;
@@ -1187,7 +1154,7 @@ void upload_procedural_block(uint32_t layer, uint8_t r0, uint8_t g0, uint8_t b0,
             rgba[i + 3] = 255;
         }
     }
-    vf_vk_upload_sprite_rgba(layer, rgba, 16u, 16u);
+    if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba, 16u, 16u);
 }
 
 /* ============================================================================
@@ -1300,84 +1267,13 @@ void vf_stone_build_tex_meta(uint32_t out_meta[VF_TEX_META_LAYERS]) {
 void vf_stone_sync_tex_meta(void) {
     uint32_t meta[VF_TEX_META_LAYERS];
     vf_stone_build_tex_meta(meta);
-    vf_vk_upload_tex_meta(meta, VF_TEX_META_LAYERS);
+    if (g_vf_hooks.upload_tex_meta) g_vf_hooks.upload_tex_meta(meta, VF_TEX_META_LAYERS);
 }
 
-void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, const char *save_path) {
-    if (save_path && save_path[0]) {
-        snprintf(g_save_path, sizeof(g_save_path), "%s", save_path);
-    }
-    if (vf_vk_is_active()) {
-        if (vf_vk_world_init(16u, 2048u) == 0 && dirt_tex == 0u && cobble_tex == 0u && stone_tex == 0u) {
-            upload_procedural_block(0u, 128, 128, 132, 16);
-            upload_procedural_block(1u, 134, 96, 67, 16);
-            upload_procedural_block(2u, 114, 114, 118, 22);
-            g_tex[VF_ST_STONE]  = 0;
-            g_tex[VF_ST_DIRT]   = 1;
-            g_tex[VF_ST_COBBLE] = 2;
-        } else {
-            g_tex[VF_ST_DIRT]   = dirt_tex;
-            g_tex[VF_ST_COBBLE] = cobble_tex;
-            g_tex[VF_ST_STONE]  = stone_tex;
-        }
-    } else {
-        g_tex[VF_ST_DIRT]   = dirt_tex;
-        g_tex[VF_ST_COBBLE] = cobble_tex;
-        g_tex[VF_ST_STONE]  = stone_tex;
-    }
-
-    if (g_inited) return;
-    g_secs = (stone_sec_t *)calloc(STONE_MAX_SECTIONS, sizeof(stone_sec_t));
-    g_hash = (int32_t *)malloc(STONE_HASH_CAP * sizeof(int32_t));
-    g_cmds = (vf_draw_indirect_cmd_t *)malloc(STONE_MAX_SECTIONS * sizeof(vf_draw_indirect_cmd_t));
-    for (uint32_t i = 0; i < STONE_HASH_CAP; ++i) g_hash[i] = -1;
-    g_sec_cnt = 0;
-    g_face_cursor = 0;
-    g_accum = 0.0f;
-
-    memset(g_dmg_hp, 0, sizeof(g_dmg_hp));
-    vf_cont_pool_init(&g_cont);
-    vf_rs_init(&g_rs);
-    vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
-    vf_body_init();
-    g_open_drum = -1;
-    g_bb_tex_uploaded = 0;
-    memset(g_chest_anims, 0, sizeof(g_chest_anims));
-    vf_fp_init(&g_footprints);
-    vf_sapling_heap_init(&g_sapling_heap);
-    g_flora_sec_cursor = 0u;
+void vf_world_init_defs(void) {
     init_block_defs();
     finalize_block_defs_ssot();
-    vf_stone_sync_tex_meta();
-    if (!g_dag) g_dag = vf_dag_create(0u);
-    if (!g_mesh_arena_ready) {
-        if (vf_arena_init(&g_mesh_arena, 16u * 1024u * 1024u) == 0) {
-            g_mesh_arena_ready = 1;
-        }
-    }
-    if (!g_worker_mesh_scratch) {
-        g_worker_mesh_scratch = (vf_solid_face_t *)calloc(
-            (size_t)VF_DAG_MAX_WORKERS * 24576u, sizeof(vf_solid_face_t));
-    }
-    vf_phys_init(&g_phys);
-    vf_phys_set_box_collider(&g_phys, world_box_collides_shape);
-    /* Body 0 = Player (walk mode with gravity by default, V toggles fly) */
-    vf_phys_spawn(&g_phys, VF_BODY_PLAYER, 0u,
-                  0.5f, 2.0f, 0.5f, 0.0f, 0.0f, 0.0f,
-                  0.28f, 1.80f, 70.0f, 0.22f, 100.0f, VF_PHYS_FLAG_GRAVITY);
-
-    memset(g_inv, 0, sizeof(g_inv));
-    g_inv[0] = (vf_inv_slot_t){ VF_ST_DIRT,   64, 0 };
-    g_inv[1] = (vf_inv_slot_t){ VF_ST_COBBLE, 64, 0 };
-    g_inv[2] = (vf_inv_slot_t){ VF_ST_STONE,  64, 0 };
-    g_inv[3] = (vf_inv_slot_t){ VF_ST_SAND,   64, 0 };
-    g_inv[4] = (vf_inv_slot_t){ VF_ST_TORCH,  64, 0 };
-    g_inv_cursor = (vf_inv_slot_t){ 0, 0, 0 };
-    g_inited = 1;
-    load_world_file();
-    vf_cmd_init();
 }
-
 
 void vf_stone_set_extra_tex(uint16_t sand_tex, uint16_t torch_tex) {
     g_tex[VF_ST_SAND]  = sand_tex;
@@ -1416,8 +1312,8 @@ void resynth_all_tool_icons(void) {
             g_tool_pool.tex_layer[tid] = layer;
         }
         vf_tool_synth_tex16(&g_tool_bank, cls, g_tool_pool.ores[tid], rgba16);
-        vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
-        vf_ui_upload_icon_tex(layer, rgba16);
+        if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
     }
 }
 
@@ -1455,8 +1351,8 @@ uint8_t vf_stone_forge_tool(int tool_class, const uint16_t ores[8]) {
     uint8_t rgba16[16u * 16u * 4u];
     vf_tool_synth_tex16(&g_tool_bank, (uint32_t)tool_class, ores, rgba16);
     uint16_t layer = g_tool_pool.tex_layer[tid];
-    vf_vk_upload_sprite_rgba(layer, rgba16, 16u, 16u);
-    vf_ui_upload_icon_tex(layer, rgba16);
+    if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
+    if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
     return tid;
 }
 

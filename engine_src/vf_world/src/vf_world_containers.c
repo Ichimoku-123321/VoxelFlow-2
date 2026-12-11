@@ -245,7 +245,7 @@ int cont_try_hopper_pickup_item(int32_t wx, int32_t wy, int32_t wz,
 {
     uint16_t hid = vf_cont_hash_find(&g_cont, pack_blk_key(wx, wy, wz));
     if (hid >= VF_CONT_MAX || g_cont.hdrs[hid].type != VF_CONT_HOPPER) return 0;
-    if (vf_rs_is_powered_at(&g_rs, 0u, wx, wy, wz)) return 0;
+    if (g_vf_hooks.is_rs_powered && g_vf_hooks.is_rs_powered(0u, wx, wy, wz)) return 0;
     vf_inv_slot_t tmp = { item_id, count, flags };
     uint8_t moved = cont_try_insert_slot(hid, 0x1Fu, &tmp, count);
     if (out_left) *out_left = tmp.count;
@@ -309,7 +309,7 @@ void step_containers(void) {
                 vf_cont_sleep(&g_cont, cid);
             }
         } else if (c->type == VF_CONT_HOPPER) {
-            if (vf_rs_is_powered_at(&g_rs, 0u, g_cont.wx[cid], g_cont.wy[cid], g_cont.wz[cid])) continue;
+            if (g_vf_hooks.is_rs_powered && g_vf_hooks.is_rs_powered(0u, g_cont.wx[cid], g_cont.wy[cid], g_cont.wz[cid])) continue;
             if (c->u.hop.last_tick_lo == cur_tick_lo) continue; /* Anti-1-tick chain */
             if (c->u.hop.cooldown > 0u) {
                 c->u.hop.cooldown--;
@@ -500,13 +500,13 @@ void vf_stone_close_container(void) {
                     }
                     if (!placed) {
                         uint16_t tex = g_block_defs[s->item_id].tex_faces[0];
-                        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
-                                                        g_phys.tiles[0].px[0], g_phys.tiles[0].py[0] + 1.0f, g_phys.tiles[0].pz[0],
-                                                        0.0f, 2.0f, 0.0f, 0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-                        if (bid != UINT32_MAX) {
-                            g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = s->item_id;
-                            g_phys.tiles[bid >> 3u].item_count[bid & 7u] = s->flags; /* carry shulker bag_id */
-                            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.40f;
+                        if (g_vf_hooks.spawn_dropped_item) {
+                            float pp[3] = { 0.0f, 2.0f, 0.0f };
+                            if (g_vf_hooks.get_player_pos) g_vf_hooks.get_player_pos(pp);
+                            g_vf_hooks.spawn_dropped_item(s->item_id, tex, 1u, 1u, s->flags,
+                                                          pp[0], pp[1] + 1.0f, pp[2],
+                                                          0.0f, 2.0f, 0.0f,
+                                                          0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 0.40f, VF_DROP_F_GRAVITY);
                         }
                     }
                 } else {
@@ -791,13 +791,11 @@ void vf_stone_cont_fire_dispenser(void) {
     float oy = (float)g_cont.wy[cid] + 0.5f + FD[f][1] * 0.72f;
     float oz = (float)g_cont.wz[cid] + 0.5f + FD[f][2] * 0.72f;
     uint16_t tex = g_block_defs[iid].tex_faces[0];
-    uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex, ox, oy, oz,
-                                    FD[f][0] * 8.5f, FD[f][1] * 8.5f + 1.8f, FD[f][2] * 8.5f,
-                                    0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
-    if (bid != UINT32_MAX) {
-        g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = iid;
-        g_phys.tiles[bid >> 3u].item_count[bid & 7u] = is_aux_flagged_item(iid) ? flg : 1u;
-        g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.25f;
+    if (g_vf_hooks.spawn_dropped_item) {
+        g_vf_hooks.spawn_dropped_item(iid, tex, 1u, 1u, (uint8_t)(is_aux_flagged_item(iid) ? flg : 1u),
+                                      ox, oy, oz,
+                                      FD[f][0] * 8.5f, FD[f][1] * 8.5f + 1.8f, FD[f][2] * 8.5f,
+                                      0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 0.25f, VF_DROP_F_GRAVITY);
     }
 }
 
