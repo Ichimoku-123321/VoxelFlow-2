@@ -126,8 +126,8 @@ void main() {
     vec3 world_pos = vec3(0.0);
     if (valid_geom) {
         float dist = length(grel.xyz);
-        bool active_px = (dist < 24.0)
-            ? (((px.x + px.y + int(frame_idx)) & 1) == 0)
+        bool active_px = (dist < 48.0)
+            ? true
             : (((px.x & 1) == 0) && ((px.y & 1) == 0));
         if (active_px) {
             do_shade = true;
@@ -236,8 +236,8 @@ void main() {
                     }
                     if (att > 0.005) {
                         float vis = 1.0;
-                        if (d > 1.1 && pt_shadows < 4u) {
-                            vis = trace_voxel_shadow(ro, ld, d - 0.1);
+                        if (pt_shadows < 6u) {
+                            vis = trace_voxel_shadow(ro, ld, max(d - 0.12, 0.05));
                             pt_shadows++;
                         }
                         if (vis > 0.0) {
