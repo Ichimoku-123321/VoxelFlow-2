@@ -145,18 +145,3 @@ Active `ctest` suite (8/8 required):
 8. `almighty_alife_test` — `parked/vf_almighty` regression.
 
 ---
-
-## 7. Module Roadmap (`1/20`–`20/20`)
-
-* **Completed (`1/20`–`9/20`):**
-  `1/20` Solid Blocks, `2/20` Gravity Blocks, `3/20` Custom Shapes, `4/20` Containers & Workstations, `5/20` Flora & Trees, `6/20` RGB/Sky Light, `7/20` Fluids & Buckets, `8/20` Redstone + 8-bit Babbage VM + 6-DOF Subspace, `9/20` Harvest Tools & Alloy Forging.
-* **Planned / Next (`10/20`–`20/20`):**
-  * `18/20 MATERIAL` — ingots, ore nuggets, dyes, smithing templates, music discs, books, and a **toggleable, data-driven recipe engine** (3x3 / 2x2 crafting, smelting, stonecutting, smithing) fed from local Minecraft 26.3 runtime data.
-  * `14/20 FOOD` — food items, hunger/saturation, health regeneration.
-  * `13/20 ARMOR` — 4 armor slots, shield/offhand, leather dyeing, elytra, damage reduction.
-  * `10/20 WEAPON_MELEE` + `11/20 WEAPON_RANGED` + `12/20 AMMO` — melee/ranged combat and projectiles (wiring `parked/vf_combat`).
-  * `15/20 POTION` — status effects and brewing stand logic.
-  * `16/20 UTILITY_SPECIAL` — spyglass, compasses, clocks, maps, fishing rod, lead, totem of undying, goat horn.
-  * `17/20 VEHICLE` — boats, rafts, minecarts.
-  * `19/20 MOBS / SPAWN_EGG` — live entities over `vf_phys_pool` + `parked/vf_ai` + `parked/vf_almighty`.
-  * `20/20 CUSTOM_HUD` — customizable HUD/UI layer engine over `vf_ui` (layering, drag-repositioning, and scaling of hotbar, HP, hunger, and armor).
