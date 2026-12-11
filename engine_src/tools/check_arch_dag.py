@@ -75,11 +75,13 @@ def main():
                 if n > 500:
                     over.append((n, f"{mod}/{sub}/{fn}"))
     over.sort(reverse=True)
-    print(f"[PASS] arch_dag_guard_test: 0 upward violations across {total_objs} object files (L0..L5).")
     if over:
-        print(f"[INFO] Phase B-3 queue ({len(over)} active files > 500 lines):")
+        print(f"[FAIL] Found {len(over)} active files exceeding 500-line cap:", file=sys.stderr)
         for n, rel in over:
-            print(f"  {n:4d}  {rel}")
+            print(f"  {n:4d}  {rel}", file=sys.stderr)
+        return 1
+
+    print(f"[PASS] arch_dag_guard_test: 0 upward violations across {total_objs} object files (L0..L5), 0 active files > 500 lines.")
     return 0
 
 if __name__ == "__main__":

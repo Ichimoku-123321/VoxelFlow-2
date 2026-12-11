@@ -68,3 +68,57 @@ int   vf_stone_is_creative(void)    { return g_creative_mode; }
 int   vf_stone_get_dyn_light_shift(void) { return g_dyn_light_shift; }
 void  vf_stone_set_dyn_light_shift(int shift) { g_dyn_light_shift = (shift < 2) ? 2 : ((shift > 7) ? 7 : shift); }
 float vf_stone_get_mine_progress(void) { return g_mine_prog_ui; }
+
+/* Block friction & impact damage (uses g_dmg_hp) */
+float get_world_friction(int32_t wx, int32_t wy, int32_t wz) {
+    uint16_t blk = VF_CELL_ID(get_block_world(wx, wy, wz));
+    uint8_t fq8 = g_block_defs[(blk < VF_MAX_BLOCK_DEFS) ? blk : 0u].friction_q8;
+    return (float)fq8 * (1.0f / 255.0f);
+}
+
+static float get_block_max_hp(uint16_t blk) {
+    blk = VF_CELL_ID(blk);
+    uint16_t ht = g_block_defs[(blk < VF_MAX_BLOCK_DEFS) ? blk : 0u].hardness_ticks;
+    return (ht > 0u) ? (float)ht : 60.0f;
+}
+
+void on_world_impact(int32_t wx, int32_t wy, int32_t wz, float kinetic_energy) {
+    uint16_t blk = get_block_world(wx, wy, wz);
+    if (blk == VF_ST_AIR) return;
+    float dmg = (kinetic_energy - 25.0f) * 0.15f;
+    if (dmg <= 0.0f) return;
+
+    uint64_t key = pack_blk_key(wx, wy, wz);
+    uint32_t idx = hash_u64(key) & (SP_DMG_CAP - 1u);
+    int32_t free_idx = -1;
+    for (uint32_t p = 0; p < 32u; ++p) {
+        uint32_t slot = (idx + p) & (SP_DMG_CAP - 1u);
+        if (g_dmg_hp[slot].used && g_dmg_hp[slot].key == key) {
+            g_dmg_hp[slot].hp -= dmg;
+            g_dmg_hp[slot].cool_timer = 20.0f;
+            if (g_dmg_hp[slot].hp <= 0.0f) {
+                g_dmg_hp[slot].used = 0;
+                set_block_world(wx, wy, wz, VF_ST_AIR);
+            }
+            return;
+        }
+        if (!g_dmg_hp[slot].used && free_idx < 0) free_idx = (int32_t)slot;
+    }
+    float mhp = get_block_max_hp(blk);
+    float hp  = mhp - dmg;
+    if (hp <= 0.0f) {
+        set_block_world(wx, wy, wz, VF_ST_AIR);
+    } else if (free_idx >= 0) {
+        g_dmg_hp[free_idx].key        = key;
+        g_dmg_hp[free_idx].wx         = wx;
+        g_dmg_hp[free_idx].wy         = wy;
+        g_dmg_hp[free_idx].wz         = wz;
+        g_dmg_hp[free_idx].hp         = hp;
+        g_dmg_hp[free_idx].max_hp     = mhp;
+        g_dmg_hp[free_idx].cool_timer = 20.0f;
+        g_dmg_hp[free_idx].used       = 1;
+    }
+}
+
+/* on_body_bake moved to vf_physics/src/vf_world_phys_glue.c */
+

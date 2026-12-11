@@ -23,6 +23,11 @@ def main():
         "#define VF_VK_SPV_H",
         "#include <stdint.h>",
         "#include <stddef.h>",
+        "#if defined(__GNUC__) || defined(__clang__)",
+        "#define VF_SPV_UNUSED __attribute__((unused))",
+        "#else",
+        "#define VF_SPV_UNUSED",
+        "#endif",
         ""
     ]
 
@@ -36,12 +41,12 @@ def main():
 
         words = struct.unpack("<" + "I" * (len(data) // 4), data)
         sym = "spv_" + fn.replace(".", "_")
-        lines.append(f"static const uint32_t {sym}[] = {{")
+        lines.append(f"static const uint32_t VF_SPV_UNUSED {sym}[] = {{")
         for i in range(0, len(words), 8):
             chunk = ", ".join(f"0x{w:08x}u" for w in words[i:i+8])
             lines.append(f"    {chunk},")
         lines.append("};")
-        lines.append(f"static const size_t {sym}_size = sizeof({sym});\n")
+        lines.append(f"static const size_t VF_SPV_UNUSED {sym}_size = sizeof({sym});\n")
 
     lines.append("#endif /* VF_VK_SPV_H */")
     os.makedirs(os.path.dirname(out_header), exist_ok=True)

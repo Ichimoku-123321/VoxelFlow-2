@@ -385,4 +385,17 @@ int  vk_create_swapchain(int fb_w, int fb_h);
 void vk_update_deferred_dsets(void);
 int  vk_create_ui_resources(void);
 
+
+void vk_flush_pending_tex(void);
+void vk_begin_cmd_and_pass(int fb_w, int fb_h, const float clear_rgb[3], int with_depth);
+void vk_end_pass_and_present(void);
+void vk_set_3d_viewport(VkCommandBuffer cmd);
+void vk_update_world_ubo(const float vp[16], const float cam[3], const float fog[3], float fog_end);
+void vk_flush_gbuf_to_swapchain(void);
+
+
+VkShaderModule vk_make_shader(const uint32_t *code, size_t bytes);
+VkPipeline vk_build_pipeline_ex(const uint32_t *vs_code, size_t vs_sz, const uint32_t *fs_code, size_t fs_sz, VkPipelineLayout layout, VkPrimitiveTopology topo, VkCullModeFlags cull_mode, VkBool32 depth_test, VkBool32 depth_write, VkBool32 blend_enable, uint32_t color_cnt, const VkFormat *color_fmts, VkFormat depth_fmt);
+VkPipeline vk_build_pipeline(const uint32_t *vs_code, size_t vs_sz, const uint32_t *fs_code, size_t fs_sz, VkPipelineLayout layout, VkPrimitiveTopology topo, VkCullModeFlags cull_mode, VkBool32 depth_test, VkBool32 depth_write, VkBool32 blend_enable, VkFormat depth_fmt);
+
 #endif /* VF_VK_INTERNAL_H */

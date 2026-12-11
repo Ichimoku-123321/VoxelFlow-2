@@ -47,4 +47,7 @@ void vf_menu_draw_item_icon(vf_ui_layer_t layer, float x, float y, float sq, vf_
 int  vf_menu_draw_babbage_ui(int fb_w, int fb_h, float mouse_x, float mouse_y,
                              int lmb_edge, int rmb_edge, int shift_down);
 
+
+int vf_menu_draw_container_ui(float mouse_x, float mouse_y, int lmb_down, int rmb_down, int lmb_edge, int rmb_edge, int shift_down, int ctrl_down, int q_edge, int key_1to9);
+
 #endif /* VF_MENU_INTERNAL_H */

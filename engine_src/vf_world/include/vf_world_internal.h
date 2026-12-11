@@ -424,6 +424,8 @@ static inline uint32_t hash_u64(uint64_t k) {
 }
 
 /* L1 vf_world internal functions */
+void     set_block_def_tex_all(uint16_t blk, uint16_t tex);
+void     init_block_defs(void);
 void     vf_world_init_defs(void);
 int32_t  find_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz);
 int32_t  get_or_alloc_slot_body(uint16_t body_id, int32_t sx, int32_t sy, int32_t sz);

@@ -32,4 +32,8 @@ void compute_celestials(float sun_dir[3], float moon_dir[3],
                         float sky_col[3], float sun_col[3], float moon_col[3],
                         float ambient[3], float *out_sun_alpha, float *out_moon_alpha);
 
+
+uint32_t build_dynamic_instances(vf_dyn_instance_t *out, uint32_t max_cnt, float alpha);
+void sync_occ_hierarchy_gpu(const float cam[3]);
+
 #endif /* VF_RENDER_INTERNAL_H */

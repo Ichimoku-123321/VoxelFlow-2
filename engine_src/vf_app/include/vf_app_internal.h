@@ -15,4 +15,27 @@
 void vf_app_register_hooks(void);
 void load_world_file(void);
 
+
+int vf_app_try_use_rmb(void);
+
+
+typedef struct vf_save_plyr_chunk {
+    float         px, py, pz;
+    int32_t       sel32;
+    vf_inv_slot_t inv[36];
+} vf_save_plyr_chunk_t;
+
+typedef struct vf_save_cont_rec {
+    uint16_t old_id, partner_id;
+    uint16_t burn, burn_max, cook, cooldown;
+    int32_t  wx, wy, wz;
+    uint8_t  type, slot_count, flags, pad;
+} vf_save_cont_rec_t;
+
+typedef struct vf_save_rdst_rec {
+    int32_t  wx, wy, wz;
+    uint8_t  kind, facing, param, state;
+    uint8_t  conn_mask, mirror, prev_clk, drum_id;
+} vf_save_rdst_rec_t;
+
 #endif /* VF_APP_INTERNAL_H */

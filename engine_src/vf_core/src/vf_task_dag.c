@@ -48,53 +48,6 @@ static inline uint32_t vf_ctz64(uint64_t m) {
  * 1. Lock-Free 64-Byte Aligned Frame Arena
  * ============================================================================ */
 
-int vf_arena_init(vf_frame_arena_t *arena, size_t capacity_bytes) {
-    if (!arena || capacity_bytes == 0u) return -1;
-    size_t cap = VF_ALIGN_UP(capacity_bytes, 64u);
-#if defined(VF_DAG_WIN32)
-    arena->base = (uint8_t *)_aligned_malloc(cap, 64u);
-#else
-    void *ptr = NULL;
-    if (posix_memalign(&ptr, 64u, cap) != 0) ptr = NULL;
-    arena->base = (uint8_t *)ptr;
-#endif
-    if (!arena->base) return -1;
-    arena->capacity = cap;
-    atomic_init(&arena->offset, 0u);
-    return 0;
-}
-
-void vf_arena_destroy(vf_frame_arena_t *arena) {
-    if (!arena || !arena->base) return;
-#if defined(VF_DAG_WIN32)
-    _aligned_free(arena->base);
-#else
-    free(arena->base);
-#endif
-    arena->base = NULL;
-    arena->capacity = 0u;
-}
-
-void *vf_arena_alloc(vf_frame_arena_t *arena, size_t size, size_t align) {
-    if (!arena || !arena->base || size == 0u) return NULL;
-    if (align < 64u) align = 64u;
-    size_t aligned_size = VF_ALIGN_UP(size, align);
-    size_t cur = atomic_load_explicit(&arena->offset, memory_order_relaxed);
-    size_t start, end_pos;
-    do {
-        start = VF_ALIGN_UP(cur, align);
-        end_pos = start + aligned_size;
-        if (end_pos > arena->capacity) return NULL;
-    } while (!atomic_compare_exchange_weak_explicit(
-        &arena->offset, &cur, end_pos, memory_order_acq_rel, memory_order_relaxed));
-    return arena->base + start;
-}
-
-void vf_arena_reset(vf_frame_arena_t *arena) {
-    if (!arena) return;
-    atomic_store_explicit(&arena->offset, 0u, memory_order_release);
-}
-
 /* ============================================================================
  * 2. Chase-Lev Lock-Free Work-Stealing Deque
  * ============================================================================ */
@@ -111,6 +64,7 @@ typedef struct vf_work_deque {
     _Alignas(64) _Atomic int64_t bottom;
     _Alignas(64) vf_dag_job_t    jobs[VF_DAG_DEQUE_CAP];
 } vf_work_deque_t;
+
 
 static void deque_init(vf_work_deque_t *dq) {
     memset(dq, 0, sizeof(*dq));

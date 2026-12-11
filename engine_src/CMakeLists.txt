@@ -39,6 +39,7 @@ set(INC_L4 "${CMAKE_CURRENT_SOURCE_DIR}/vf_render/include")
 set(INC_L5 "${CMAKE_CURRENT_SOURCE_DIR}/vf_app/include")
 
 add_library(vf_core_obj OBJECT
+    vf_core/src/vf_arena.c
     vf_core/src/vf_task_dag.c
 )
 target_include_directories(vf_core_obj PRIVATE ${INC_L0})
@@ -48,36 +49,56 @@ add_library(vf_world_obj OBJECT
     vf_world/src/nav_solver.c
     vf_world/src/vf_world_state.c
     vf_world/src/vf_world_shape.c
-    vf_world/src/vf_world_blocks.c
-    vf_world/src/vf_world_fluids_flora.c
+    vf_world/src/vf_world_defs.c
+    vf_world/src/vf_world_registry.c
+    vf_world/src/vf_world_chunks.c
+    vf_world/src/vf_world_tools.c
+    vf_world/src/vf_world_flora.c
+    vf_world/src/vf_world_fluids.c
     vf_world/src/vf_world_containers.c
+    vf_world/src/vf_world_cont_ui.c
     vf_world/src/vf_world_inv.c
 )
 target_include_directories(vf_world_obj PRIVATE ${INC_L0} ${INC_L1})
 
 add_library(vf_redstone_obj OBJECT
-    vf_redstone/src/vf_world_redstone.c
+    vf_redstone/src/vf_rs_compiler.c
+    vf_redstone/src/vf_rs_step.c
+    vf_redstone/src/vf_bb_texgen.c
+    vf_redstone/src/vf_rs_world.c
 )
 target_include_directories(vf_redstone_obj PRIVATE ${INC_L0} ${INC_L1} ${INC_L2})
 
 add_library(vf_physics_obj OBJECT
     vf_physics/src/vf_phys_avx1.c
+    vf_physics/src/vf_phys_collide.c
     vf_physics/src/vf_phys_avx2.c
-    vf_physics/src/vf_world_phys_glue.c
-    vf_physics/src/vf_world_body.c
+    vf_physics/src/vf_phys_world_glue.c
+    vf_physics/src/vf_subspace_body.c
 )
 target_include_directories(vf_physics_obj PRIVATE ${INC_L0} ${INC_L1} ${INC_L2} ${INC_L3})
 
 add_library(vf_render_obj OBJECT
     vf_render/src/vf_vk_core.c
+    vf_render/src/vf_vk_mem.c
+    vf_render/src/vf_vk_swapchain.c
     vf_render/src/vf_vk_pipelines.c
+    vf_render/src/vf_vk_world_init.c
+    vf_render/src/vf_vk_upload.c
+    vf_render/src/vf_vk_pass.c
     vf_render/src/vf_vk_frame.c
-    vf_render/src/vf_world_mesh.c
-    vf_render/src/vf_world_draw.c
+    vf_render/src/vf_render_light.c
+    vf_render/src/vf_render_mesh.c
+    vf_render/src/vf_render_scene.c
+    vf_render/src/vf_render_sky.c
+    vf_render/src/vf_render_draw.c
     vf_render/src/vf_ui.c
+    vf_render/src/vf_ui_text.c
+    vf_render/src/vf_ui_widgets.c
     vf_render/src/vf_menu_main.c
     vf_render/src/vf_menu_hud.c
     vf_render/src/vf_menu_inv.c
+    vf_render/src/vf_menu_cont.c
     vf_render/src/vf_menu_babbage.c
 )
 add_dependencies(vf_render_obj vf_vk_shaders)
@@ -85,11 +106,14 @@ target_include_directories(vf_render_obj PRIVATE ${INC_L0} ${INC_L1} ${INC_L2} $
 
 add_library(vf_app_obj OBJECT
     vf_app/src/vf_app_init.c
-    vf_app/src/vf_world_player.c
-    vf_app/src/vf_world_save.c
+    vf_app/src/vf_app_tick.c
+    vf_app/src/vf_app_save.c
+    vf_app/src/vf_app_load.c
     vf_app/src/vf_cmd_io.c
     vf_app/src/vf_cmd_exec.c
-    vf_app/src/vf_world_interact.c
+    vf_app/src/vf_app_break.c
+    vf_app/src/vf_app_use.c
+    vf_app/src/vf_app_place.c
 )
 target_include_directories(vf_app_obj PRIVATE ${INC_L0} ${INC_L1} ${INC_L2} ${INC_L3} ${INC_L4} ${INC_L5})
 
