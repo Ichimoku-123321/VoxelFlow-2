@@ -46,3 +46,7 @@ engine_src/build_*/
 *.db
 *.jsonl
 a.out
+
+merged_10/
+__pycache__/
+*.pyc
