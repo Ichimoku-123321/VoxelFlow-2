@@ -303,80 +303,64 @@ uint32_t vf_cmd_drain_tick(void) {
         vf_cmd_t c = r->slots[tail & VF_CMD_RING_MASK];
         tail++;
         atomic_store_explicit(&r->tail, tail, memory_order_release);
+        vf_cmd_set_reply_slot(c.reply_slot);
         uint16_t cell = VF_CELL_PACK(c.blk_id, c.meta);
+        int ok = 1;
 
-        switch (c.op) {
-            case VF_CMD_SET:
-                batch_set_voxel(c.x0, c.y0, c.z0, cell);
-                break;
-            case VF_CMD_BOX:
-                exec_box(&c, cell, 0);
-                break;
-            case VF_CMD_BOXH:
-                exec_box(&c, cell, 1);
-                break;
-            case VF_CMD_LINE:
-                exec_line3d(&c, cell);
-                break;
-            case VF_CMD_RING:
-                exec_ring(&c, cell);
-                break;
-            case VF_CMD_CLEAR:
-                exec_box(&c, VF_ST_AIR, 0);
-                break;
-            case VF_CMD_TP:
-                g_phys.tiles[0].px[0] = u32_to_f32((uint32_t)c.x0);
-                g_phys.tiles[0].py[0] = u32_to_f32((uint32_t)c.y0);
-                g_phys.tiles[0].pz[0] = u32_to_f32((uint32_t)c.z0);
-                g_phys.tiles[0].vx[0] = 0.0f;
-                g_phys.tiles[0].vy[0] = 0.0f;
-                g_phys.tiles[0].vz[0] = 0.0f;
-                if (c.meta & 1u) {
-                    g_last_yaw   = u32_to_f32((uint32_t)c.x1);
-                    g_last_pitch = u32_to_f32((uint32_t)c.y1);
+        if (c.op == VF_CMD_SET || c.op == VF_CMD_RING || c.op == VF_CMD_RS || c.op == VF_CMD_DRUM ||
+            c.op == VF_CMD_DRUM_OP || c.op == VF_CMD_ASSERT_SIG || c.op == VF_CMD_ASSERT_BLK ||
+            c.op == VF_CMD_BODY_DETACH || c.op == VF_CMD_HELM) {
+            ok = vf_cmd_resolve_i32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &c.x0, &c.y0, &c.z0);
+        } else if (c.op == VF_CMD_BOX || c.op == VF_CMD_BOXH || c.op == VF_CMD_LINE || c.op == VF_CMD_CLEAR) {
+            ok = vf_cmd_resolve_i32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &c.x0, &c.y0, &c.z0) &&
+                 vf_cmd_resolve_i32(c.x1, c.y1, c.z1, c.f1, c.c1_mode, &c.x1, &c.y1, &c.z1);
+        }
+
+        if (ok) switch (c.op) {
+            case VF_CMD_SET:   batch_set_voxel(c.x0, c.y0, c.z0, cell); break;
+            case VF_CMD_BOX:   exec_box(&c, cell, 0); break;
+            case VF_CMD_BOXH:  exec_box(&c, cell, 1); break;
+            case VF_CMD_LINE:  exec_line3d(&c, cell); break;
+            case VF_CMD_RING:  exec_ring(&c, cell); break;
+            case VF_CMD_CLEAR: exec_box(&c, VF_ST_AIR, 0); break;
+            case VF_CMD_TP: {
+                float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                if (vf_cmd_resolve_f32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &tx, &ty, &tz)) {
+                    g_phys.tiles[0].px[0] = g_phys.tiles[0].prev_px[0] = tx;
+                    g_phys.tiles[0].py[0] = g_phys.tiles[0].prev_py[0] = ty;
+                    g_phys.tiles[0].pz[0] = g_phys.tiles[0].prev_pz[0] = tz;
+                    g_phys.tiles[0].vx[0] = g_phys.tiles[0].vy[0] = g_phys.tiles[0].vz[0] = 0.0f;
+                    if (c.meta & 1u) { g_last_yaw = u32_to_f32((uint32_t)c.x1); g_last_pitch = u32_to_f32((uint32_t)c.y1); }
                 }
                 break;
-            case VF_CMD_TIME:
-                vf_stone_set_time_u(u32_to_f32(c.aux));
-                break;
+            }
+            case VF_CMD_TIME:  vf_stone_set_time_u(u32_to_f32(c.aux)); break;
             case VF_CMD_MODE:
                 if (c.meta == 0u) g_creative_mode = 0;
                 else if (c.meta == 1u) g_creative_mode = 1;
                 else if (c.meta == 2u) g_phys.tiles[0].flags[0] |= VF_BODY_FLAG_FLY;
                 else if (c.meta == 3u) g_phys.tiles[0].flags[0] &= ~VF_BODY_FLAG_FLY;
                 break;
-            case VF_CMD_RS:
-                exec_rs_cfg(&c);
-                break;
-            case VF_CMD_DRUM:
-                exec_drum_cmd(&c, 0);
-                break;
-            case VF_CMD_DRUM_OP:
-                exec_drum_cmd(&c, 1);
-                break;
+            case VF_CMD_RS:         exec_rs_cfg(&c); break;
+            case VF_CMD_DRUM:       exec_drum_cmd(&c, 0); break;
+            case VF_CMD_DRUM_OP:    exec_drum_cmd(&c, 1); break;
             case VF_CMD_TICK:
                 batch_commit();
                 for (uint32_t t = 0u; t < c.aux; ++t) {
-                    vf_subspace_step_imu();
-                    rs_step_world();
-                    vf_subspace_step_couplers();
-                    vf_subspace_step_aero(1.0f / 64.0f);
-                    vf_body_step_all(1.0f / 64.0f);
+                    vf_subspace_step_imu(); rs_step_world(); vf_subspace_step_couplers();
+                    vf_subspace_step_aero(1.0f / 64.0f); vf_body_step_all(1.0f / 64.0f);
                 }
                 break;
-            case VF_CMD_ASSERT_SIG:
-                exec_assert_sig(&c);
-                break;
-            case VF_CMD_ASSERT_BLK:
-                exec_assert_blk(&c);
-                break;
-            case VF_CMD_BODY_DETACH:
+            case VF_CMD_ASSERT_SIG: exec_assert_sig(&c); break;
+            case VF_CMD_ASSERT_BLK: exec_assert_blk(&c); break;
+            case VF_CMD_BODY_DETACH: {
                 batch_commit();
-                (void)vf_body_detach_from_anchor(c.x0, c.y0, c.z0);
+                uint16_t nb = vf_body_detach_from_anchor(c.x0, c.y0, c.z0);
+                if (nb > 0u) vf_cmd_outf("OK body_id=%u\n", (unsigned)nb);
+                else         vf_cmd_outf("ERR: body_detach failed\n");
                 break;
-            case VF_CMD_BODY_DRYDOCK:
-                (void)vf_body_set_drydock(c.blk_id, (int)c.meta);
-                break;
+            }
+            case VF_CMD_BODY_DRYDOCK: (void)vf_body_set_drydock(c.blk_id, (int)c.meta); break;
             case VF_CMD_BODY_ROT:
                 (void)vf_body_set_rot_euler(c.blk_id, u32_to_f32((uint32_t)c.x0),
                                             u32_to_f32((uint32_t)c.y0), u32_to_f32((uint32_t)c.z0));
@@ -384,39 +368,40 @@ uint32_t vf_cmd_drain_tick(void) {
             case VF_CMD_BODY_SET:
                 batch_commit();
                 set_block_body((uint16_t)c.aux, c.x0, c.y0, c.z0, cell);
+                vf_body_recompute_bounds_mass((uint16_t)c.aux);
                 break;
-            case VF_CMD_ASSERT_BODY:
-                exec_assert_body(&c);
-                break;
+            case VF_CMD_ASSERT_BODY: exec_assert_body(&c); break;
             case VF_CMD_HELM: {
                 batch_commit();
-                uint16_t nid = VF_RS_NONE;
-                if (c.meta & 1u) {
-                    nid = vf_rs_find(&g_rs, c.blk_id, c.x0, c.y0, c.z0);
-                } else {
-                    nid = vf_rs_find(&g_rs, 0u, c.x0, c.y0, c.z0);
-                    if (nid == VF_RS_NONE) {
-                        for (uint16_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
-                            if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_HELM &&
-                                g_rs.wx[i] == c.x0 && g_rs.wy[i] == c.y0 && g_rs.wz[i] == c.z0) {
-                                nid = i; break;
-                            }
-                        }
+                uint16_t nid = (c.meta & 1u) ? vf_rs_find(&g_rs, c.blk_id, c.x0, c.y0, c.z0)
+                                             : vf_rs_find(&g_rs, 0u, c.x0, c.y0, c.z0);
+                if (nid == VF_RS_NONE && !(c.meta & 1u)) {
+                    for (uint16_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+                        if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_HELM &&
+                            g_rs.wx[i] == c.x0 && g_rs.wy[i] == c.y0 && g_rs.wz[i] == c.z0) { nid = i; break; }
                     }
                 }
                 if (nid != VF_RS_NONE && g_rs.kind[nid] == VF_RS_KIND_HELM) {
                     uint32_t m = c.aux;
                     vf_rs_helm_set_inputs(&g_rs, nid,
-                        (uint8_t)(m & 1u), (uint8_t)((m >> 1u) & 1u),
-                        (uint8_t)((m >> 2u) & 1u), (uint8_t)((m >> 3u) & 1u),
-                        (uint8_t)((m >> 4u) & 1u), (uint8_t)((m >> 5u) & 1u),
-                        (uint8_t)((m >> 6u) & 1u), (uint8_t)((m >> 7u) & 1u));
+                        (uint8_t)(m & 1u), (uint8_t)((m >> 1u) & 1u), (uint8_t)((m >> 2u) & 1u), (uint8_t)((m >> 3u) & 1u),
+                        (uint8_t)((m >> 4u) & 1u), (uint8_t)((m >> 5u) & 1u), (uint8_t)((m >> 6u) & 1u), (uint8_t)((m >> 7u) & 1u));
                 }
                 break;
             }
-            default:
+            case VF_CMD_QUERY_POS:
+            case VF_CMD_QUERY_HIT:
+            case VF_CMD_QUERY_GET:
+            case VF_CMD_QUERY_RS:
+            case VF_CMD_BODY_LIST:
+            case VF_CMD_HELP:
+                batch_commit();
+                vf_cmd_exec_query(&c);
                 break;
+            default: break;
         }
+        if (c.reply_slot >= 0 && !vf_cmd_reply_emitted()) vf_cmd_outf("OK\n");
+        vf_cmd_set_reply_slot(-1);
         executed++;
         head = atomic_load_explicit(&r->head, memory_order_acquire);
     }

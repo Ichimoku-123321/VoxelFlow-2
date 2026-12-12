@@ -300,9 +300,10 @@ void step_containers(void) {
                 if (now_lit) c->flags |= VF_CONT_F_LIT;
                 else         c->flags &= (uint8_t)~VF_CONT_F_LIT;
                 int32_t x = g_cont.wx[cid], y = g_cont.wy[cid], z = g_cont.wz[cid];
-                uint16_t cell = get_block_world(x, y, z);
+                uint16_t cbid = g_cont.body_id[cid];
+                uint16_t cell = get_block_body(cbid, x, y, z);
                 uint8_t nmeta = (uint8_t)((VF_CELL_META(cell) & ~4u) | (now_lit ? 4u : 0u));
-                set_block_world(x, y, z, VF_CELL_PACK(VF_CELL_ID(cell), nmeta));
+                set_block_body(cbid, x, y, z, VF_CELL_PACK(VF_CELL_ID(cell), nmeta));
             }
             if (c->u.furn.burn == 0u && !(can_smelt && furn_fuel_ticks(sl[1].item_id) > 0u)) {
                 vf_cont_sleep(&g_cont, cid);
@@ -321,7 +322,7 @@ void step_containers(void) {
                 static const int8_t HD[5][3] = { {0,-1,0}, {0,0,1}, {0,0,-1}, {1,0,0}, {-1,0,0} };
                 uint32_t hf = c->flags & VF_CONT_F_FACING_MASK;
                 if (hf > 4u) hf = 0u;
-                uint16_t did = vf_cont_hash_find(&g_cont, pack_blk_key(hx + HD[hf][0], hy + HD[hf][1], hz + HD[hf][2]));
+                uint16_t did = vf_cont_find_body(&g_cont, g_cont.body_id[cid], hx + HD[hf][0], hy + HD[hf][1], hz + HD[hf][2]);
                 if (did < VF_CONT_MAX) {
                     uint8_t dtype = g_cont.hdrs[did].type;
                     uint32_t dmask = 0x07FFFFFFu;
@@ -336,7 +337,7 @@ void step_containers(void) {
             }
             /* 2. Pull from container directly above (wy + 1) */
             if (c->non_full_mask != 0u) {
-                uint16_t sid = vf_cont_hash_find(&g_cont, pack_blk_key(hx, hy + 1, hz));
+                uint16_t sid = vf_cont_find_body(&g_cont, g_cont.body_id[cid], hx, hy + 1, hz);
                 if (sid < VF_CONT_MAX) {
                     uint8_t stype = g_cont.hdrs[sid].type;
                     uint32_t smask = 0x07FFFFFFu;

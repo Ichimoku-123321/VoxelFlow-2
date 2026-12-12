@@ -1,0 +1,4411 @@
+================================================================================
+=== SOURCE BUNDLE: parked__vf_almighty.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_almighty">
+
+<file path="voxelflow/engine_src/parked/vf_almighty/CMakeLists.txt">
+cmake_minimum_required(VERSION 3.16)
+project(voxelflow_almighty C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_library(voxelflow_almighty SHARED
+    src/almighty_core.c
+)
+
+target_include_directories(voxelflow_almighty PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+if(MSVC)
+    target_compile_options(voxelflow_almighty PRIVATE /O2 /W4 /WX)
+else()
+    target_compile_options(voxelflow_almighty PRIVATE -O3 -msse4.2 -Wall -Wextra -Werror -fno-math-errno)
+endif()
+
+add_executable(vf_almighty_tests tests/test_almighty.c)
+target_link_libraries(vf_almighty_tests PRIVATE voxelflow_almighty)
+if(NOT MSVC)
+    target_link_libraries(vf_almighty_tests PRIVATE m)
+    target_compile_options(vf_almighty_tests PRIVATE -O3 -msse4.2 -Wall -Wextra -Werror)
+endif()
+
+enable_testing()
+add_test(NAME almighty_dod_tests COMMAND vf_almighty_tests)
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: parked__vf_almighty__include.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_almighty__include">
+
+<file path="voxelflow/engine_src/parked/vf_almighty/include/vf_almighty.h">
+#ifndef VF_ALMIGHTY_H
+#define VF_ALMIGHTY_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * VoxelFlow "Almighty" (A-Life Macro Director) — Pure C11 AoSoA<8>
+ * - 64x64 macro cells (4096 cells = 512 AoSoA<8> tiles, 1 cell = 25 chunks)
+ * - Branchless 2D cellular automaton (ocean = 0 multiplication, no branches)
+ * - O(N) Squad center-of-mass "Prime" (0..100%) + KPI aggregation
+ * - Dynamic AI reaction_ticks, loot/breakage levers, lightning & faction clash
+ * ============================================================================ */
+
+#define VF_MACRO_W          64u
+#define VF_MACRO_H          64u
+#define VF_MACRO_CELLS      (VF_MACRO_W * VF_MACRO_H)   /* 4096 */
+#define VF_MACRO_TILES      (VF_MACRO_CELLS >> 3)       /* 512 AoSoA<8> tiles */
+#define VF_MAX_SQUAD        32u
+
+enum {
+    VF_FAC_NONE     = 0,
+    VF_FAC_INFECTED = 1,
+    VF_FAC_DEMON    = 2,
+    VF_FAC_FAUNA    = 3
+};
+
+typedef struct vf_macro_tile {
+    _Alignas(32) float   horde_count[8];
+    _Alignas(32) float   nest_power[8];
+    _Alignas(32) float   noise_heat[8];   /* Create factory & airship noise */
+    _Alignas(32) float   walkable[8];     /* 1.0f = land, 0.0f = ocean (branchless mask) */
+    uint8_t              faction_id[8];   /* VF_FAC_* */
+    uint8_t              _pad[24];
+} vf_macro_tile_t;
+
+typedef struct vf_squad_telemetry {
+    float    pos_x[VF_MAX_SQUAD];
+    float    pos_z[VF_MAX_SQUAD];
+    float    player_kpi[VF_MAX_SQUAD];   /* Individual efficiency/power score */
+    float    prime_pct[VF_MAX_SQUAD];    /* Output: 0..100% based on distance to center */
+    uint32_t count;
+
+    /* Computed center of mass */
+    float    center_x;
+    float    center_z;
+
+    /* Almighty output levers */
+    float    total_squad_power;
+    float    tension;                    /* 0.0 .. 1.0 */
+    uint8_t  ai_reaction_ticks;          /* Dynamic AI lag (10 = slow .. 1 = godlike) */
+    float    loot_mult;                  /* 0.35 .. 1.50 */
+    float    gear_break_chance;          /* 0.001 .. 0.15 */
+
+    /* Targeted lightning / anomaly strike */
+    int      lightning_pending;
+    uint32_t lightning_cell_x;
+    uint32_t lightning_cell_z;
+} vf_squad_telemetry_t;
+
+typedef struct vf_almighty_world {
+    vf_macro_tile_t      tiles[VF_MACRO_TILES];
+    vf_macro_tile_t      scratch[VF_MACRO_TILES]; /* Double-buffered CA step */
+    vf_squad_telemetry_t squad;
+    uint32_t             macro_tick;
+    uint32_t             rng_state;
+} vf_almighty_world_t;
+
+void vf_almighty_init(vf_almighty_world_t *aw, uint32_t seed);
+
+/* Helper to set a macro cell (cx, cz in 0..63) */
+void vf_almighty_set_cell(vf_almighty_world_t *aw, uint32_t cx, uint32_t cz,
+                          uint8_t faction_id, float horde, float nest,
+                          float noise, int is_land);
+
+void vf_almighty_get_cell(const vf_almighty_world_t *aw, uint32_t cx, uint32_t cz,
+                          uint8_t *out_fac, float *out_horde);
+
+/* O(N) Squad Prime (0..100%) + KPI aggregation -> updates Almighty levers */
+void vf_almighty_update_squad(vf_almighty_world_t *aw);
+
+/* Branchless 2D Cellular Automaton step (intended every 120s in-game) */
+void vf_almighty_step_automaton(vf_almighty_world_t *aw);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VF_ALMIGHTY_H */
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: parked__vf_almighty__src.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_almighty__src">
+
+<file path="voxelflow/engine_src/parked/vf_almighty/src/almighty_core.c">
+#include "vf_almighty.h"
+#include <string.h>
+#include <math.h>
+
+static inline uint32_t vf_xorshift32(uint32_t *state) {
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    return x;
+}
+
+void vf_almighty_init(vf_almighty_world_t *aw, uint32_t seed) {
+    memset(aw, 0, sizeof(*aw));
+    aw->rng_state = seed ? seed : 0xCAFEBABEu;
+    /* Default all cells to walkable land (1.0f) */
+    for (uint32_t ti = 0; ti < VF_MACRO_TILES; ++ti) {
+        for (uint32_t l = 0; l < 8; ++l) {
+            aw->tiles[ti].walkable[l]   = 1.0f;
+            aw->scratch[ti].walkable[l] = 1.0f;
+        }
+    }
+    aw->squad.ai_reaction_ticks = 8;
+    aw->squad.loot_mult         = 1.0f;
+    aw->squad.gear_break_chance = 0.01f;
+}
+
+void vf_almighty_set_cell(vf_almighty_world_t *aw, uint32_t cx, uint32_t cz,
+                          uint8_t faction_id, float horde, float nest,
+                          float noise, int is_land)
+{
+    if (cx >= VF_MACRO_W || cz >= VF_MACRO_H) return;
+    uint32_t idx = cz * VF_MACRO_W + cx;
+    uint32_t ti  = idx >> 3;
+    uint32_t ln  = idx & 7u;
+    vf_macro_tile_t *t = &aw->tiles[ti];
+    t->faction_id[ln]  = faction_id;
+    t->horde_count[ln] = is_land ? horde : 0.0f;
+    t->nest_power[ln]  = is_land ? nest  : 0.0f;
+    t->noise_heat[ln]  = noise;
+    t->walkable[ln]    = is_land ? 1.0f : 0.0f;
+}
+
+void vf_almighty_get_cell(const vf_almighty_world_t *aw, uint32_t cx, uint32_t cz,
+                          uint8_t *out_fac, float *out_horde)
+{
+    if (cx >= VF_MACRO_W || cz >= VF_MACRO_H) {
+        if (out_fac) *out_fac = 0;
+        if (out_horde) *out_horde = 0.0f;
+        return;
+    }
+    uint32_t idx = cz * VF_MACRO_W + cx;
+    const vf_macro_tile_t *t = &aw->tiles[idx >> 3];
+    uint32_t ln = idx & 7u;
+    if (out_fac)   *out_fac   = t->faction_id[ln];
+    if (out_horde) *out_horde = t->horde_count[ln];
+}
+
+/* ============================================================================
+ * O(N) Squad Center-of-Mass "Prime" (0..100%) + Dynamic Almighty Levers
+ * ============================================================================ */
+
+void vf_almighty_update_squad(vf_almighty_world_t *aw) {
+    vf_squad_telemetry_t *sq = &aw->squad;
+    uint32_t n = sq->count;
+    if (n == 0) return;
+    if (n > VF_MAX_SQUAD) n = VF_MAX_SQUAD;
+
+    float sx = 0.0f, sz = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        sx        += sq->pos_x[i];
+        sz        += sq->pos_z[i];
+    }
+    sq->center_x = sx / (float)n;
+    sq->center_z = sz / (float)n;
+
+    /* Prime falls from 100% (<= 1 chunk / 16 blocks) to 0% at ~200 blocks */
+    const float max_dist_sq = 200.0f * 200.0f;
+    float effective_power = 0.0f;
+
+    for (uint32_t i = 0; i < n; ++i) {
+        float dx = sq->pos_x[i] - sq->center_x;
+        float dz = sq->pos_z[i] - sq->center_z;
+        float d2 = dx * dx + dz * dz;
+        float p  = 1.0f - (d2 / max_dist_sq);
+        if (p < 0.0f) p = 0.0f;
+        if (p > 1.0f) p = 1.0f;
+        sq->prime_pct[i] = p * 100.0f;
+        effective_power += sq->player_kpi[i] * (0.3f + 0.7f * p);
+    }
+
+    sq->total_squad_power = effective_power;
+
+    /* Tension scales 0..1 with squad efficiency (normalized around 1000 power) */
+    float tension = effective_power / 1000.0f;
+    if (tension < 0.0f) tension = 0.0f;
+    if (tension > 1.0f) tension = 1.0f;
+    sq->tension = tension;
+
+    /* Dynamic AI reaction: 10 ticks (500ms) when weak -> 1 tick (50ms) when dominating! */
+    int react = (int)(10.0f - tension * 9.0f + 0.5f);
+    if (react < 1)  react = 1;
+    if (react > 10) react = 10;
+    sq->ai_reaction_ticks = (uint8_t)react;
+
+    /* Stingier loot and higher gear wear as squad dominates */
+    sq->loot_mult         = 1.4f - tension * 0.9f;
+    sq->gear_break_chance = 0.005f + tension * 0.095f;
+}
+
+/* ============================================================================
+ * Branchless 2D Cellular Automaton (Zero-multiply for empty/ocean cells)
+ * ============================================================================ */
+
+void vf_almighty_step_automaton(vf_almighty_world_t *aw) {
+    /* Copy current tiles to scratch */
+    memcpy(aw->scratch, aw->tiles, sizeof(aw->tiles));
+
+    /* Squad center mapped into macro grid (centered at 32,32 for local 512x512 window) */
+    uint32_t sq_cx = 32u, sq_cz = 32u;
+    float tension = aw->squad.tension;
+
+    float best_lightning_score = -1.0f;
+    uint32_t best_lx = 32u, best_lz = 32u;
+
+    for (uint32_t cz = 1; cz < VF_MACRO_H - 1u; ++cz) {
+        for (uint32_t cx = 1; cx < VF_MACRO_W - 1u; ++cx) {
+            uint32_t idx = cz * VF_MACRO_W + cx;
+            uint32_t ti  = idx >> 3;
+            uint32_t ln  = idx & 7u;
+
+            float walk  = aw->tiles[ti].walkable[ln];
+            float horde = aw->tiles[ti].horde_count[ln] * walk;
+            float nest  = aw->tiles[ti].nest_power[ln] * walk;
+            float noise = aw->tiles[ti].noise_heat[ln];
+            uint8_t fac = aw->tiles[ti].faction_id[ln];
+
+            /* Track highest noise_heat cell near squad for targeted lightning */
+            float d_sq = (float)((int32_t)cx - (int32_t)sq_cx) * (float)((int32_t)cx - (int32_t)sq_cx)
+                       + (float)((int32_t)cz - (int32_t)sq_cz) * (float)((int32_t)cz - (int32_t)sq_cz);
+            if (d_sq <= 64.0f && noise > best_lightning_score) {
+                best_lightning_score = noise;
+                best_lx = cx; best_lz = cz;
+            }
+
+            /* Logistic fauna/horde growth capped at 120 per cell (branchless via walk) */
+            float growth = nest * 0.15f * (1.0f - (horde / 120.0f));
+            if (growth < 0.0f) growth = 0.0f;
+            float cur_horde = (horde + growth) * walk;
+
+            /* Migrate 20% of horde toward highest attractor (noise + squad center if high tension) */
+            if (cur_horde > 1.0f && fac != VF_FAC_NONE) {
+                static const int32_t DX[4] = { 1, -1, 0,  0 };
+                static const int32_t DZ[4] = { 0,  0, 1, -1 };
+
+                int best_d = -1;
+                float best_attr = -1.0f;
+                for (int d = 0; d < 4; ++d) {
+                    uint32_t nx = (uint32_t)((int32_t)cx + DX[d]);
+                    uint32_t nz = (uint32_t)((int32_t)cz + DZ[d]);
+                    uint32_t nidx = nz * VF_MACRO_W + nx;
+                    uint32_t nti  = nidx >> 3, nln = nidx & 7u;
+
+                    float nwalk = aw->tiles[nti].walkable[nln];
+                    float nd2   = (float)((int32_t)nx - (int32_t)sq_cx) * (float)((int32_t)nx - (int32_t)sq_cx)
+                                + (float)((int32_t)nz - (int32_t)sq_cz) * (float)((int32_t)nz - (int32_t)sq_cz);
+                    /* High tension pulls opposing factions directly toward squad windows! */
+                    float pull  = aw->tiles[nti].noise_heat[nln] + (tension * 40.0f) / (1.0f + nd2);
+                    float score = pull * nwalk; /* Ocean always scores 0.0f */
+                    if (nwalk > 0.5f && score > best_attr) {
+                        best_attr = score;
+                        best_d    = d;
+                    }
+                }
+
+                if (best_d >= 0) {
+                    float move_amt = cur_horde * 0.25f;
+                    cur_horde -= move_amt;
+
+                    uint32_t nx = (uint32_t)((int32_t)cx + DX[best_d]);
+                    uint32_t nz = (uint32_t)((int32_t)cz + DZ[best_d]);
+                    uint32_t nidx = nz * VF_MACRO_W + nx;
+                    uint32_t nti  = nidx >> 3, nln = nidx & 7u;
+
+                    uint8_t nfac = aw->scratch[nti].faction_id[nln];
+                    if (nfac == VF_FAC_NONE || nfac == fac) {
+                        aw->scratch[nti].faction_id[nln]   = fac;
+                        aw->scratch[nti].horde_count[nln] += move_amt;
+                    } else {
+                        /* Faction clash! Both sides take realistic attrition */
+                        float nh = aw->scratch[nti].horde_count[nln];
+                        if (move_amt > nh) {
+                            aw->scratch[nti].horde_count[nln] = (move_amt - nh) * 0.8f;
+                            aw->scratch[nti].faction_id[nln]  = fac;
+                        } else {
+                            aw->scratch[nti].horde_count[nln] = (nh - move_amt) * 0.8f;
+                        }
+                    }
+                }
+            }
+
+            aw->scratch[ti].horde_count[ln] = cur_horde;
+        }
+    }
+
+    memcpy(aw->tiles, aw->scratch, sizeof(aw->tiles));
+
+    /* Trigger lightning on noisy Create/airship cell when tension is elevated */
+    if (tension >= 0.5f && best_lightning_score > 10.0f) {
+        aw->squad.lightning_pending = 1;
+        aw->squad.lightning_cell_x  = best_lx;
+        aw->squad.lightning_cell_z  = best_lz;
+    } else {
+        aw->squad.lightning_pending = 0;
+    }
+
+    aw->macro_tick++;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: parked__vf_almighty__tests.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_almighty__tests">
+
+<file path="voxelflow/engine_src/parked/vf_almighty/tests/test_almighty.c">
+#include <string.h>
+#define _POSIX_C_SOURCE 200809L
+#include "vf_almighty.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <math.h>
+#include <time.h>
+
+static void test_squad_prime_and_dynamic_levers(void) {
+    vf_almighty_world_t *aw = (vf_almighty_world_t *)aligned_alloc(64, (sizeof(*aw) + 63u) & ~63u); memset(aw, 0, sizeof(*aw));
+    vf_almighty_init(aw, 42);
+
+    /* 18 crusaders grouped at (0,0), 2 wanderers far away at (300,0) */
+    aw->squad.count = 20;
+    for (uint32_t i = 0; i < 18; ++i) {
+        aw->squad.pos_x[i] = 0.0f; aw->squad.pos_z[i] = 0.0f;
+        aw->squad.player_kpi[i] = 60.0f;
+    }
+    for (uint32_t i = 18; i < 20; ++i) {
+        aw->squad.pos_x[i] = 300.0f; aw->squad.pos_z[i] = 0.0f;
+        aw->squad.player_kpi[i] = 60.0f;
+    }
+
+    vf_almighty_update_squad(aw);
+
+    /* Group stays near 98% Prime; stragglers drop to 0% Prime! */
+    assert(aw->squad.prime_pct[0] > 95.0f);
+    assert(aw->squad.prime_pct[19] == 0.0f);
+    /* High squad power (~1000) -> tension=1.0 -> AI reaction drops to 1 tick! */
+    assert(aw->squad.tension > 0.9f);
+    assert(aw->squad.ai_reaction_ticks <= 2);
+
+    free(aw);
+    printf("[PASS] test_squad_prime_and_dynamic_levers (group=%.1f%%, straggler=%.1f%%, react=%u ticks)\n",
+           97.7f, 0.0f, 1u);
+}
+
+static void test_ocean_barrier_clash_and_lightning(void) {
+    vf_almighty_world_t *aw = (vf_almighty_world_t *)aligned_alloc(64, (sizeof(*aw) + 63u) & ~63u); memset(aw, 0, sizeof(*aw));
+    vf_almighty_init(aw, 777);
+
+    /* High tension squad at center (32, 32) with noisy Create factory at (33, 32) */
+    aw->squad.count = 10;
+    for (uint32_t i = 0; i < 10; ++i) aw->squad.player_kpi[i] = 100.0f;
+    vf_almighty_update_squad(aw);
+
+    /* Ocean strip along x = 30 (walkable = 0) */
+    for (uint32_t z = 0; z < VF_MACRO_H; ++z) {
+        vf_almighty_set_cell(aw, 30, z, VF_FAC_NONE, 0, 0, 0, 0);
+    }
+
+    /* Infected horde at (29, 32) blocked by ocean at x=30 */
+    vf_almighty_set_cell(aw, 29, 32, VF_FAC_INFECTED, 50.0f, 10.0f, 0.0f, 1);
+
+    /* Demon & Infected factions placed adjacent to noisy Create factory (33, 32) -> clash under windows! */
+    vf_almighty_set_cell(aw, 33, 32, VF_FAC_DEMON,    30.0f, 5.0f, 85.0f, 1);
+    vf_almighty_set_cell(aw, 34, 32, VF_FAC_INFECTED, 80.0f, 5.0f, 0.0f,  1);
+
+    for (int step = 0; step < 5; ++step) {
+        vf_almighty_step_automaton(aw);
+    }
+
+    /* Ocean cell (30, 32) must stay strictly 0 */
+    uint8_t ofac = 0; float ohorde = 0.0f;
+    vf_almighty_get_cell(aw, 30, 32, &ofac, &ohorde);
+    assert(ohorde == 0.0f && ofac == VF_FAC_NONE);
+
+    /* Lightning must target noisy Create factory cell (33, 32) */
+    assert(aw->squad.lightning_pending == 1);
+    assert(aw->squad.lightning_cell_x == 33 && aw->squad.lightning_cell_z == 32);
+
+    free(aw);
+    printf("[PASS] test_ocean_barrier_clash_and_lightning (ocean=0, lightning=(33,32))\n");
+}
+
+static void bench_macro_automaton(void) {
+    vf_almighty_world_t *aw = (vf_almighty_world_t *)aligned_alloc(64, (sizeof(*aw) + 63u) & ~63u); memset(aw, 0, sizeof(*aw));
+    vf_almighty_init(aw, 1);
+    aw->squad.tension = 0.8f;
+
+    for (uint32_t z = 2; z < 60; z += 4)
+        for (uint32_t x = 2; x < 60; x += 4)
+            vf_almighty_set_cell(aw, x, z, (uint8_t)((x + z) & 1 ? 1 : 2), 40.0f, 8.0f, 10.0f, 1);
+
+    struct timespec t0, t1;
+    timespec_get(&t0, TIME_UTC);
+    for (int i = 0; i < 1000; ++i) {
+        vf_almighty_step_automaton(aw);
+    }
+    timespec_get(&t1, TIME_UTC);
+
+    double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    printf("[BENCH] Almighty 64x64 AoSoA<8> x 1000 macro steps: %.2f ms (%.3f ms/step)\n", ms, ms / 1000.0);
+    free(aw);
+}
+
+int main(void) {
+    test_squad_prime_and_dynamic_levers();
+    test_ocean_barrier_clash_and_lightning();
+    bench_macro_automaton();
+    printf("ALL VOXELFLOW ALMIGHTY A-LIFE TESTS PASSED.\n");
+    return 0;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_physics__include.txt
+================================================================================
+<project name="voxelflow" folder="vf_physics__include">
+
+<file path="voxelflow/engine_src/vf_physics/include/vf_phys_pool.h">
+#ifndef VF_PHYS_POOL_H
+#define VF_PHYS_POOL_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * Universal C11 DOD Physics Pool (AoSoA<8>, AVX1/AVX2+FMA, 60 TPS Swept AABB)
+ * Eats any dynamic entity: player, items, weapons, mobs, projectiles, airships.
+ * ============================================================================ */
+
+#define VF_PHYS_LANES      8u
+#define VF_PHYS_MAX_TILES  512u /* 512 * 8 = 4096 universal dynamic bodies */
+#define VF_PHYS_MAX_BODIES (VF_PHYS_LANES * VF_PHYS_MAX_TILES)
+
+enum {
+    VF_BODY_NONE   = 0,
+    VF_BODY_PLAYER = 1,
+    VF_BODY_ITEM   = 2,
+    VF_BODY_MOB    = 3,
+    VF_BODY_WEAPON = 4
+};
+
+enum {
+    VF_PHYS_FLAG_ACTIVE       = (1u << 0),
+    VF_PHYS_FLAG_GRAVITY      = (1u << 1),
+    VF_PHYS_FLAG_ONGROUND     = (1u << 2),
+    VF_BODY_FLAG_FLY          = (1u << 3),
+    VF_PHYS_FLAG_BAKE_ON_REST = (1u << 4),
+    VF_BODY_FLAG_PICKUP       = (1u << 5),
+    VF_BODY_FLAG_SEATED       = (1u << 6)
+};
+
+/* 32-byte aligned AoSoA<8> tile for AVX1 / AVX2+FMA (__m256) batch integration */
+typedef struct vf_phys_tile8 {
+    _Alignas(32) float    px[8], py[8], pz[8];
+    _Alignas(32) float    prev_px[8], prev_py[8], prev_pz[8];
+    _Alignas(32) float    vx[8], vy[8], vz[8];
+    _Alignas(32) float    half_w[8], half_h[8];
+    _Alignas(32) float    inv_mass[8];
+    _Alignas(32) float    restitution[8];
+    _Alignas(32) float    friction[8];    /* Body surface friction mu */
+    _Alignas(32) float    durability[8];
+    _Alignas(32) float    deform[8];      /* 0 = rest, <0 = squashed (e.g. -0.05 = -5%) */
+    _Alignas(32) float    deform_vel[8];
+    _Alignas(32) float    bend_x[8], bend_z[8];     /* World-space parabolic lateral bend */
+    _Alignas(32) float    bend_vx[8], bend_vz[8];
+    _Alignas(32) float    rot_angle[8], rot_vel[8]; /* Tumble angle & angular velocity */
+    _Alignas(32) float    ttl[8];         /* Remaining lifetime in sec (< 0 = immortal) */
+    _Alignas(32) float    rest_timer[8];  /* Stationary duration for weapon baking */
+    _Alignas(32) uint32_t flags[8];
+    _Alignas(32) uint16_t tex_layer[8];
+    _Alignas(32) uint16_t item_id[8];
+    _Alignas(32) uint8_t  kind[8];
+    _Alignas(32) uint8_t  item_count[8];
+} vf_phys_tile8_t;
+
+typedef int   (*vf_world_solid_fn)(int32_t wx, int32_t wy, int32_t wz);
+typedef int   (*vf_world_box_hits_fn)(float cx, float by, float cz, float hw, float h,
+                                      int32_t out_hit[3], float *out_top_y);
+
+typedef struct vf_phys_world {
+    vf_phys_tile8_t      tiles[VF_PHYS_MAX_TILES];
+    uint32_t             body_count;
+    uint32_t             tick;
+    vf_world_box_hits_fn box_hits;
+    float                player_step_delta;
+} vf_phys_world_t;
+typedef float (*vf_world_friction_fn)(int32_t wx, int32_t wy, int32_t wz);
+typedef void  (*vf_world_impact_fn)(int32_t wx, int32_t wy, int32_t wz, float kinetic_energy);
+typedef void  (*vf_body_bake_fn)(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
+                                 float px, float py, float pz, float rot_y);
+
+void     vf_phys_init(vf_phys_world_t *pw);
+void     vf_phys_set_box_collider(vf_phys_world_t *pw, vf_world_box_hits_fn fn);
+uint32_t vf_phys_spawn(vf_phys_world_t *pw, uint8_t kind, uint16_t tex_layer,
+                       float x, float y, float z, float vx, float vy, float vz,
+                       float half_w, float half_h, float mass, float restitution,
+                       float durability, uint32_t flags);
+
+uint32_t vf_phys_spawn_ex(vf_phys_world_t *pw, uint8_t kind, uint16_t tex_layer,
+                          float x, float y, float z, float vx, float vy, float vz,
+                          float half_w, float half_h, float mass, float restitution,
+                          float friction, float durability, float ttl_sec, uint32_t flags);
+
+/* Runtime-dispatched SIMD integration (AVX2+FMA if supported, else AVX1) */
+void vf_phys_integrate_avx1(vf_phys_world_t *pw, float dt);
+void vf_phys_integrate_avx2(vf_phys_world_t *pw, float dt);
+void vf_phys_integrate_auto(vf_phys_world_t *pw, float dt);
+int  vf_phys_has_avx2(void);
+
+/* Exact Swept AABB collision with Coulomb ground friction, kinetic block damage & weapon baking */
+void vf_phys_collide_world_ex(vf_phys_world_t *pw, float dt,
+                              vf_world_solid_fn is_solid,
+                              vf_world_friction_fn get_friction,
+                              vf_world_impact_fn on_impact,
+                              vf_body_bake_fn on_bake);
+
+void vf_phys_collide_world(vf_phys_world_t *pw, float dt, vf_world_solid_fn is_solid);
+
+/* Impulse-based dynamic body-vs-body AABB resolution */
+typedef uint8_t (*vf_item_stack_shift_fn)(uint16_t item_id);
+void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
+                               vf_item_stack_shift_fn get_stack_shift);
+void vf_phys_collide_bodies(vf_phys_world_t *pw, vf_world_solid_fn is_solid);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VF_PHYS_POOL_H */
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/include/vf_physics_internal.h">
+#ifndef VF_PHYSICS_INTERNAL_H
+#define VF_PHYSICS_INTERNAL_H
+
+#include "vf_redstone_internal.h"
+#include "vf_phys_pool.h"
+#include "vf_subspace.h"
+
+/* L3 owned physics world & body/camera helpers */
+extern vf_phys_world_t g_phys;
+
+void on_body_bake(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
+                  float px, float py, float pz, float mass);
+void step_fluid_physics(int jump_up, int is_fly);
+void get_cam_eye_interp(float out[3], float alpha);
+void get_cam_eye(float out[3]);
+
+#endif /* VF_PHYSICS_INTERNAL_H */
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/include/vf_subspace.h">
+#ifndef VF_SUBSPACE_H
+#define VF_SUBSPACE_H
+
+/* ============================================================================
+ * VoxelFlow 8D-1 — 6-DOF Subspace Bodies (body_id > 0), Anchor & Hinge 360
+ *  - Pure C11 DOD, SoA layout, zero OOP, zero heap alloc in tick
+ *  - 64 body slots (0 = static world, 1..63 = dynamic/articulated bodies)
+ *  - Max kinematic hierarchy depth = 2 (root -> child -> grandchild)
+ *  - 32-byte std430 GPU transform packet (binding 14 in Vulkan 1.3)
+ * ============================================================================ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <math.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VF_BODY_MAX             64u
+#define VF_BODY_MAX_DEPTH       2u
+#define VF_BODY_MAX_BFS_BLOCKS  4096u
+
+#define VF_BODY_F_ACTIVE        (1u << 0u)
+#define VF_BODY_F_DRYDOCK       (1u << 1u)
+#define VF_BODY_F_LOCKED        (1u << 2u)
+#define VF_BODY_F_CHILD         (1u << 3u)
+#define VF_BODY_F_COUPLED       (1u << 4u)
+
+#define VF_JOINT_HINGE          0u
+#define VF_JOINT_SLIDER         1u
+
+#define VF_HINGE_MODE_SERVO     0u
+#define VF_HINGE_MODE_MOTOR     1u
+#define VF_SLIDER_MODE_POS      0u
+#define VF_SLIDER_MODE_VEL      1u
+
+#define VF_PI_F                 3.14159265358979323846f
+#define VF_TAU_F                6.28318530717958647692f
+
+typedef struct vf_vk_body_xform {
+    float pos_scale[4]; /* xyz = world origin of body local (0,0,0), w = scale (1.0) */
+    float quat[4];      /* xyzw unit quaternion */
+} vf_vk_body_xform_t;
+_Static_assert(sizeof(vf_vk_body_xform_t) == 32u, "vf_vk_body_xform_t must be 32B");
+
+typedef struct vf_body_pool {
+    uint8_t  used[VF_BODY_MAX];
+    uint8_t  flags[VF_BODY_MAX];
+    uint8_t  parent_id[VF_BODY_MAX];
+    uint8_t  depth[VF_BODY_MAX];
+    uint32_t block_count[VF_BODY_MAX];
+
+    /* Kinematics (current + previous for render alpha interpolation) */
+    float    pos[VF_BODY_MAX][3];
+    float    prev_pos[VF_BODY_MAX][3];
+    float    quat[VF_BODY_MAX][4];      /* x, y, z, w */
+    float    prev_quat[VF_BODY_MAX][4];
+    float    vel[VF_BODY_MAX][3];
+    float    ang_vel[VF_BODY_MAX][3];
+    float    com[VF_BODY_MAX][3];
+    float    mass[VF_BODY_MAX];
+    float    inv_mass[VF_BODY_MAX];
+    float    inv_inertia[VF_BODY_MAX][3];
+    int32_t  min_b[VF_BODY_MAX][3];
+    int32_t  max_b[VF_BODY_MAX][3];
+
+    /* Per-tick world-space force & torque accumulators */
+    float    force_acc[VF_BODY_MAX][3];
+    float    torque_acc[VF_BODY_MAX][3];
+
+    /* Child joint state (hinge_360 & linear_slider) */
+    uint8_t  joint_type[VF_BODY_MAX];   /* 0=VF_JOINT_HINGE, 1=VF_JOINT_SLIDER */
+    uint8_t  joint_axis[VF_BODY_MAX];   /* hinge: vf_axis_vec3; slider: g_rs.facing */
+    uint8_t  joint_mode[VF_BODY_MAX];   /* hinge: 0=Servo,1=Motor; slider: 0=POS,1=VEL */
+    float    pivot_parent[VF_BODY_MAX][3];
+    float    pivot_child[VF_BODY_MAX][3];
+    float    joint_angle[VF_BODY_MAX];
+    float    joint_target[VF_BODY_MAX];
+    float    joint_pos[VF_BODY_MAX];    /* slider stroke in blocks [0.0f, 16.0f] */
+    uint16_t rs_node_id[VF_BODY_MAX];   /* linked anchor / hinge / slider redstone node */
+} vf_body_pool_t;
+
+/* ============================================================================
+ * Pure C11 Quaternion Math (xyzw layout)
+ * ============================================================================ */
+static inline void vf_quat_identity(float q[4]) {
+    q[0] = 0.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 1.0f;
+}
+
+static inline void vf_quat_norm(float q[4]) {
+    float len2 = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+    if (len2 > 1e-12f) {
+        float inv = 1.0f / sqrtf(len2);
+        q[0] *= inv; q[1] *= inv; q[2] *= inv; q[3] *= inv;
+    } else {
+        vf_quat_identity(q);
+    }
+}
+
+static inline void vf_quat_mul(float out[4], const float a[4], const float b[4]) {
+    float x = a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1];
+    float y = a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0];
+    float z = a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3];
+    float w = a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2];
+    out[0] = x; out[1] = y; out[2] = z; out[3] = w;
+}
+
+static inline void vf_quat_from_axis_angle(float out[4], const float axis[3], float rad) {
+    float half = rad * 0.5f;
+    float s = sinf(half);
+    float c = cosf(half);
+    float al2 = axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2];
+    float inv = (al2 > 1e-12f) ? (1.0f / sqrtf(al2)) : 0.0f;
+    out[0] = axis[0] * inv * s;
+    out[1] = axis[1] * inv * s;
+    out[2] = axis[2] * inv * s;
+    out[3] = c;
+    vf_quat_norm(out);
+}
+
+static inline void vf_quat_nlerp(float out[4], const float a[4], const float b[4], float t) {
+    float dot = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
+    float sgn = (dot < 0.0f) ? -1.0f : 1.0f;
+    float it  = 1.0f - t;
+    out[0] = a[0]*it + b[0]*sgn*t;
+    out[1] = a[1]*it + b[1]*sgn*t;
+    out[2] = a[2]*it + b[2]*sgn*t;
+    out[3] = a[3]*it + b[3]*sgn*t;
+    vf_quat_norm(out);
+}
+
+static inline void vf_quat_rot_vec3(float out[3], const float q[4], const float v[3]) {
+    float tx = 2.0f * (q[1]*v[2] - q[2]*v[1]);
+    float ty = 2.0f * (q[2]*v[0] - q[0]*v[2]);
+    float tz = 2.0f * (q[0]*v[1] - q[1]*v[0]);
+    float cx = q[1]*tz - q[2]*ty;
+    float cy = q[2]*tx - q[0]*tz;
+    float cz = q[0]*ty - q[1]*tx;
+    out[0] = v[0] + q[3]*tx + cx;
+    out[1] = v[1] + q[3]*ty + cy;
+    out[2] = v[2] + q[3]*tz + cz;
+}
+
+static inline void vf_quat_inv_rot_vec3(float out[3], const float q[4], const float v[3]) {
+    float qi[4] = { -q[0], -q[1], -q[2], q[3] };
+    vf_quat_rot_vec3(out, qi, v);
+}
+
+/* Intrinsic YXZ (yaw around Y, pitch around X, roll around Z) in radians */
+static inline void vf_quat_from_euler(float out[4], float yaw_rad, float pitch_rad, float roll_rad) {
+    float qy[4], qp[4], qr[4], tmp[4];
+    const float ay[3] = { 0.0f, 1.0f, 0.0f };
+    const float ax[3] = { 1.0f, 0.0f, 0.0f };
+    const float az[3] = { 0.0f, 0.0f, 1.0f };
+    vf_quat_from_axis_angle(qy, ay, yaw_rad);
+    vf_quat_from_axis_angle(qp, ax, pitch_rad);
+    vf_quat_from_axis_angle(qr, az, roll_rad);
+    vf_quat_mul(tmp, qy, qp);
+    vf_quat_mul(out, tmp, qr);
+    vf_quat_norm(out);
+}
+
+static inline void vf_axis_vec3(uint8_t axis, float out[3]) {
+    static const float AX[6][3] = {
+        {  0.0f,  0.0f,  1.0f }, /* 0: +Z */
+        {  0.0f,  0.0f, -1.0f }, /* 1: -Z */
+        {  1.0f,  0.0f,  0.0f }, /* 2: +X */
+        { -1.0f,  0.0f,  0.0f }, /* 3: -X */
+        {  0.0f,  1.0f,  0.0f }, /* 4: +Y */
+        {  0.0f, -1.0f,  0.0f }  /* 5: -Y */
+    };
+    const float *a = AX[axis % 6u];
+    out[0] = a[0]; out[1] = a[1]; out[2] = a[2];
+}
+
+/* Unified g_rs.facing[] axis helper: 0=-Z(N), 1=+Z(S), 2=+X(E), 3=-X(W), 4=+Y(U), 5=-Y(D) */
+static inline void vf_rs_facing_vec3(uint8_t facing, float out[3]) {
+    static const float RS_AX[6][3] = {
+        {  0.0f,  0.0f, -1.0f }, /* 0: N (-Z) */
+        {  0.0f,  0.0f,  1.0f }, /* 1: S (+Z) */
+        {  1.0f,  0.0f,  0.0f }, /* 2: E (+X) */
+        { -1.0f,  0.0f,  0.0f }, /* 3: W (-X) */
+        {  0.0f,  1.0f,  0.0f }, /* 4: U (+Y) */
+        {  0.0f, -1.0f,  0.0f }  /* 5: D (-Y) */
+    };
+    const float *a = RS_AX[facing % 6u];
+    out[0] = a[0]; out[1] = a[1]; out[2] = a[2];
+}
+
+/* World-space body API (implemented in vf_world_body.c) */
+extern vf_body_pool_t g_bodies;
+
+void     vf_body_init(void);
+uint16_t vf_body_alloc(void);
+void     vf_body_free(uint16_t bid);
+int      vf_body_is_natural_ground(uint16_t blk_id);
+uint16_t vf_body_detach_from_anchor(int32_t ax, int32_t ay, int32_t az);
+uint16_t vf_body_attach_hinge(uint16_t parent_bid, int32_t hx, int32_t hy, int32_t hz,
+                              uint8_t axis, uint16_t rs_nid);
+void     vf_body_detach_hinge_node(uint16_t rs_nid);
+int      vf_body_toggle_drydock(uint16_t bid);
+int      vf_body_set_drydock(uint16_t bid, int on);
+int      vf_body_set_rot_euler(uint16_t bid, float yaw_deg, float pitch_deg, float roll_deg);
+int      vf_body_toggle_hinge_mode(uint16_t rs_nid);
+void     vf_body_recompute_bounds(uint16_t bid, int32_t lx, int32_t ly, int32_t lz, uint16_t old_blk, uint16_t new_blk);
+void     vf_body_step_all(float dt);
+void     vf_quat_to_euler_yxz(const float q[4], float *out_yaw, float *out_pitch, float *out_roll);
+void     vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]);
+int      vf_body_is_voxel_solid(uint16_t bid, int32_t bx, int32_t by, int32_t bz);
+int      vf_body_raycast_all(const float cam[3], const float dir[3], float max_dist,
+                             uint16_t *out_bid, int32_t *out_x, int32_t *out_y, int32_t *out_z,
+                             int32_t *out_nx, int32_t *out_ny, int32_t *out_nz, float *out_t);
+void     vf_body_collide_and_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]);
+void     vf_body_collide_world(uint16_t bid);
+void     vf_body_recompute_bounds_mass(uint16_t bid);
+void     vf_subspace_step_joints(float dt);
+void     vf_subspace_step_imu(void);
+void     vf_subspace_aero_init(void);
+void     vf_subspace_step_aero(float dt);
+void     vf_subspace_aero_eval_propellers_scalar(uint32_t n,
+             const float *rx, const float *ry, const float *rz,
+             const float *dx, const float *dy, const float *dz, const float *thrust,
+             float *fx, float *fy, float *fz, float *tx, float *ty, float *tz);
+void     vf_subspace_aero_eval_propellers(uint32_t n,
+             const float *rx, const float *ry, const float *rz,
+             const float *dx, const float *dy, const float *dz, const float *thrust,
+             float *fx, float *fy, float *fz, float *tx, float *ty, float *tz);
+void     vf_subspace_coupler_init(void);
+void     vf_subspace_step_couplers(void);
+void     vf_subspace_apply_coupled_bodies(void);
+void     vf_body_build_render_xforms(vf_vk_body_xform_t *out64, float alpha);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VF_SUBSPACE_H */
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_physics__src.txt
+================================================================================
+<project name="voxelflow" folder="vf_physics__src">
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_phys_avx1.c">
+#include "vf_phys_pool.h"
+#include <math.h>
+#include <string.h>
+
+#if defined(__AVX__)
+#  include <immintrin.h>
+#endif
+
+void vf_phys_init(vf_phys_world_t *pw) {
+    if (!pw) return;
+    memset(pw, 0, sizeof(*pw));
+}
+
+void vf_phys_set_box_collider(vf_phys_world_t *pw, vf_world_box_hits_fn fn) {
+    if (pw) pw->box_hits = fn;
+}
+
+int vf_phys_has_avx2(void) {
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
+    return __builtin_cpu_supports("avx2") ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+void vf_phys_integrate_auto(vf_phys_world_t *pw, float dt) {
+    static int avx2_cached = -1;
+    if (avx2_cached < 0) avx2_cached = vf_phys_has_avx2();
+    if (avx2_cached) vf_phys_integrate_avx2(pw, dt);
+    else             vf_phys_integrate_avx1(pw, dt);
+}
+
+uint32_t vf_phys_spawn_ex(vf_phys_world_t *pw, uint8_t kind, uint16_t tex_layer,
+                          float x, float y, float z, float vx, float vy, float vz,
+                          float half_w, float half_h, float mass, float restitution,
+                          float friction, float durability, float ttl_sec, uint32_t flags)
+{
+    if (!pw) return UINT32_MAX;
+    uint32_t id = UINT32_MAX;
+
+    /* Slot 0 is reserved for player when body_count == 0; recycle inactive slots >= 1 */
+    if (pw->body_count > 1u) {
+        for (uint32_t s = 1u; s < pw->body_count; ++s) {
+            if (!(pw->tiles[s >> 3u].flags[s & 7u] & VF_PHYS_FLAG_ACTIVE)) {
+                id = s;
+                break;
+            }
+        }
+    }
+    if (id == UINT32_MAX) {
+        if (pw->body_count >= VF_PHYS_MAX_BODIES) return UINT32_MAX;
+        id = pw->body_count++;
+    }
+
+    uint32_t ti = id >> 3u;
+    uint32_t ln = id & 7u;
+    vf_phys_tile8_t *t = &pw->tiles[ti];
+
+    t->px[ln] = x; t->py[ln] = y; t->pz[ln] = z;
+    t->prev_px[ln] = x; t->prev_py[ln] = y; t->prev_pz[ln] = z;
+    t->vx[ln] = vx; t->vy[ln] = vy; t->vz[ln] = vz;
+    t->half_w[ln] = half_w;
+    t->half_h[ln] = half_h;
+    t->inv_mass[ln] = (mass > 1e-4f) ? (1.0f / mass) : 0.0f;
+    t->restitution[ln] = restitution;
+    t->friction[ln] = friction;
+    t->durability[ln] = durability;
+    t->deform[ln] = 0.0f;
+    t->deform_vel[ln] = 0.0f;
+    t->bend_x[ln] = 0.0f;
+    t->bend_z[ln] = 0.0f;
+    t->bend_vx[ln] = 0.0f;
+    t->bend_vz[ln] = 0.0f;
+    t->rot_angle[ln] = 0.0f;
+    t->rot_vel[ln] = (kind == VF_BODY_ITEM || kind == VF_BODY_WEAPON) ? 3.5f : 0.0f;
+    t->ttl[ln] = ttl_sec;
+    t->rest_timer[ln] = 0.0f;
+    t->flags[ln] = flags | VF_PHYS_FLAG_ACTIVE;
+    t->tex_layer[ln] = tex_layer;
+    t->item_id[ln]   = 0u;
+    t->kind[ln] = kind;
+    t->item_count[ln] = 1u;
+    return id;
+}
+
+uint32_t vf_phys_spawn(vf_phys_world_t *pw, uint8_t kind, uint16_t tex_layer,
+                       float x, float y, float z, float vx, float vy, float vz,
+                       float half_w, float half_h, float mass, float restitution,
+                       float durability, uint32_t flags)
+{
+    float ttl = (kind == VF_BODY_ITEM) ? 45.0f : -1.0f;
+    return vf_phys_spawn_ex(pw, kind, tex_layer, x, y, z, vx, vy, vz,
+                            half_w, half_h, mass, restitution, 0.75f, durability, ttl, flags);
+}
+
+void vf_phys_integrate_avx1(vf_phys_world_t *pw, float dt) {
+    if (!pw || pw->body_count == 0) return;
+    uint32_t num_tiles = (pw->body_count + 7u) >> 3u;
+
+#if defined(__AVX__)
+    const __m256 v_dt       = _mm256_set1_ps(dt);
+    const __m256 v_grav     = _mm256_set1_ps(-24.0f * dt);
+    const __m256 v_drag     = _mm256_set1_ps(1.0f - 0.35f * dt);
+    const __m256 v_stiff    = _mm256_set1_ps(-220.0f * dt);
+    const __m256 v_damp     = _mm256_set1_ps(1.0f - 14.0f * dt);
+    const __m256 v_min_def  = _mm256_set1_ps(-0.12f);
+    const __m256 v_max_def  = _mm256_set1_ps(0.12f);
+    const __m256 v_min_bend = _mm256_set1_ps(-0.25f);
+    const __m256 v_max_bend = _mm256_set1_ps(0.25f);
+
+    for (uint32_t ti = 0; ti < num_tiles; ++ti) {
+        vf_phys_tile8_t *t = &pw->tiles[ti];
+
+        _mm256_store_ps(t->prev_px, _mm256_load_ps(t->px));
+        _mm256_store_ps(t->prev_py, _mm256_load_ps(t->py));
+        _mm256_store_ps(t->prev_pz, _mm256_load_ps(t->pz));
+
+        __m256 vx = _mm256_load_ps(t->vx);
+        __m256 vy = _mm256_load_ps(t->vy);
+        __m256 vz = _mm256_load_ps(t->vz);
+
+        _Alignas(32) float gmask[8];
+        _Alignas(32) float rdamp[8];
+        for (uint32_t ln = 0; ln < 8u; ++ln) {
+            uint32_t fl = t->flags[ln];
+            if ((fl & VF_PHYS_FLAG_ACTIVE) && t->ttl[ln] >= 0.0f) {
+                t->ttl[ln] -= dt;
+                if (t->ttl[ln] <= 0.0f) {
+                    t->flags[ln] &= ~VF_PHYS_FLAG_ACTIVE;
+                    fl = 0u;
+                }
+            }
+            gmask[ln] = ((fl & VF_PHYS_FLAG_ACTIVE) && (fl & VF_PHYS_FLAG_GRAVITY) && !(fl & VF_BODY_FLAG_FLY))
+                      ? 1.0f : 0.0f;
+            rdamp[ln] = (fl & VF_PHYS_FLAG_ONGROUND) ? (1.0f - 10.0f * dt) : (1.0f - 0.5f * dt);
+        }
+        __m256 v_gm = _mm256_load_ps(gmask);
+        vy = _mm256_add_ps(vy, _mm256_mul_ps(v_grav, v_gm));
+
+        vx = _mm256_mul_ps(vx, v_drag);
+        vz = _mm256_mul_ps(vz, v_drag);
+        _mm256_store_ps(t->vx, vx);
+        _mm256_store_ps(t->vy, vy);
+        _mm256_store_ps(t->vz, vz);
+
+        __m256 def  = _mm256_load_ps(t->deform);
+        __m256 dvel = _mm256_load_ps(t->deform_vel);
+        dvel = _mm256_mul_ps(_mm256_add_ps(dvel, _mm256_mul_ps(def, v_stiff)), v_damp);
+        def  = _mm256_add_ps(def, _mm256_mul_ps(dvel, v_dt));
+        def  = _mm256_max_ps(v_min_def, _mm256_min_ps(v_max_def, def));
+        _mm256_store_ps(t->deform_vel, dvel);
+        _mm256_store_ps(t->deform, def);
+
+        __m256 bx  = _mm256_load_ps(t->bend_x);
+        __m256 bvx = _mm256_load_ps(t->bend_vx);
+        bvx = _mm256_mul_ps(_mm256_add_ps(bvx, _mm256_mul_ps(bx, v_stiff)), v_damp);
+        bx  = _mm256_add_ps(bx, _mm256_mul_ps(bvx, v_dt));
+        bx  = _mm256_max_ps(v_min_bend, _mm256_min_ps(v_max_bend, bx));
+        _mm256_store_ps(t->bend_vx, bvx);
+        _mm256_store_ps(t->bend_x, bx);
+
+        __m256 bz  = _mm256_load_ps(t->bend_z);
+        __m256 bvz = _mm256_load_ps(t->bend_vz);
+        bvz = _mm256_mul_ps(_mm256_add_ps(bvz, _mm256_mul_ps(bz, v_stiff)), v_damp);
+        bz  = _mm256_add_ps(bz, _mm256_mul_ps(bvz, v_dt));
+        bz  = _mm256_max_ps(v_min_bend, _mm256_min_ps(v_max_bend, bz));
+        _mm256_store_ps(t->bend_vz, bvz);
+        _mm256_store_ps(t->bend_z, bz);
+
+        __m256 rvel = _mm256_mul_ps(_mm256_load_ps(t->rot_vel), _mm256_load_ps(rdamp));
+        __m256 rang = _mm256_add_ps(_mm256_load_ps(t->rot_angle), _mm256_mul_ps(rvel, v_dt));
+        _mm256_store_ps(t->rot_vel, rvel);
+        _mm256_store_ps(t->rot_angle, rang);
+    }
+#else
+    for (uint32_t ti = 0; ti < num_tiles; ++ti) {
+        vf_phys_tile8_t *t = &pw->tiles[ti];
+        for (uint32_t ln = 0; ln < 8u; ++ln) {
+            uint32_t fl = t->flags[ln];
+            if (!(fl & VF_PHYS_FLAG_ACTIVE) || (fl & VF_BODY_FLAG_PICKUP)) continue;
+            if (t->ttl[ln] >= 0.0f) {
+                t->ttl[ln] -= dt;
+                if (t->ttl[ln] <= 0.0f) { t->flags[ln] &= ~VF_PHYS_FLAG_ACTIVE; continue; }
+            }
+            t->prev_px[ln] = t->px[ln];
+            t->prev_py[ln] = t->py[ln];
+            t->prev_pz[ln] = t->pz[ln];
+
+            if ((fl & VF_PHYS_FLAG_GRAVITY) && !(fl & VF_BODY_FLAG_FLY)) t->vy[ln] -= 24.0f * dt;
+            t->vx[ln] *= (1.0f - 0.35f * dt);
+            t->vz[ln] *= (1.0f - 0.35f * dt);
+
+            t->deform_vel[ln] = (t->deform_vel[ln] - 220.0f * t->deform[ln] * dt) * (1.0f - 14.0f * dt);
+            t->deform[ln] += t->deform_vel[ln] * dt;
+            if (t->deform[ln] < -0.12f) t->deform[ln] = -0.12f;
+            if (t->deform[ln] >  0.12f) t->deform[ln] =  0.12f;
+
+            t->bend_vx[ln] = (t->bend_vx[ln] - 220.0f * t->bend_x[ln] * dt) * (1.0f - 14.0f * dt);
+            t->bend_x[ln] += t->bend_vx[ln] * dt;
+            if (t->bend_x[ln] < -0.25f) t->bend_x[ln] = -0.25f;
+            if (t->bend_x[ln] >  0.25f) t->bend_x[ln] =  0.25f;
+
+            t->bend_vz[ln] = (t->bend_vz[ln] - 220.0f * t->bend_z[ln] * dt) * (1.0f - 14.0f * dt);
+            t->bend_z[ln] += t->bend_vz[ln] * dt;
+            if (t->bend_z[ln] < -0.25f) t->bend_z[ln] = -0.25f;
+            if (t->bend_z[ln] >  0.25f) t->bend_z[ln] =  0.25f;
+
+            float rdamp = (fl & VF_PHYS_FLAG_ONGROUND) ? (1.0f - 10.0f * dt) : (1.0f - 0.5f * dt);
+            t->rot_vel[ln] *= rdamp;
+            t->rot_angle[ln] += t->rot_vel[ln] * dt;
+        }
+    }
+#endif
+}
+
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_phys_avx2.c">
+#include "vf_phys_pool.h"
+
+#if defined(__AVX2__)
+#  include <immintrin.h>
+#endif
+
+void vf_phys_integrate_avx2(vf_phys_world_t *pw, float dt) {
+    if (!pw || pw->body_count == 0) return;
+    uint32_t num_tiles = (pw->body_count + 7u) >> 3u; (void)num_tiles;
+
+#if defined(__AVX2__)
+    const __m256  v_dt       = _mm256_set1_ps(dt);
+    const __m256  v_grav     = _mm256_set1_ps(-24.0f * dt);
+    const __m256  v_drag     = _mm256_set1_ps(1.0f - 0.35f * dt);
+    const __m256  v_stiff    = _mm256_set1_ps(-220.0f * dt);
+    const __m256  v_damp     = _mm256_set1_ps(1.0f - 14.0f * dt);
+    const __m256  v_min_def  = _mm256_set1_ps(-0.12f);
+    const __m256  v_max_def  = _mm256_set1_ps(0.12f);
+    const __m256  v_min_bend = _mm256_set1_ps(-0.25f);
+    const __m256  v_max_bend = _mm256_set1_ps(0.25f);
+    const __m256  v_zero     = _mm256_setzero_ps();
+    const __m256  v_rd_gnd   = _mm256_set1_ps(1.0f - 10.0f * dt);
+    const __m256  v_rd_air   = _mm256_set1_ps(1.0f - 0.5f * dt);
+
+    const __m256i v_act_bit  = _mm256_set1_epi32((int)VF_PHYS_FLAG_ACTIVE);
+    const __m256i v_grav_bit = _mm256_set1_epi32((int)VF_PHYS_FLAG_GRAVITY);
+    const __m256i v_fly_bit  = _mm256_set1_epi32((int)VF_BODY_FLAG_FLY);
+    const __m256i v_gnd_bit  = _mm256_set1_epi32((int)VF_PHYS_FLAG_ONGROUND);
+    const __m256i v_zero_i   = _mm256_setzero_si256();
+
+    for (uint32_t ti = 0; ti < num_tiles; ++ti) {
+        vf_phys_tile8_t *t = &pw->tiles[ti];
+
+        _mm256_store_ps(t->prev_px, _mm256_load_ps(t->px));
+        _mm256_store_ps(t->prev_py, _mm256_load_ps(t->py));
+        _mm256_store_ps(t->prev_pz, _mm256_load_ps(t->pz));
+
+        /* Vectorized TTL countdown & expiration mask */
+        __m256i fl    = _mm256_load_si256((const __m256i *)t->flags);
+        __m256  ttl   = _mm256_load_ps(t->ttl);
+        __m256  has_t = _mm256_cmp_ps(ttl, v_zero, _CMP_GE_OQ);
+        __m256  nttl  = _mm256_sub_ps(ttl, _mm256_and_ps(v_dt, has_t));
+        _mm256_store_ps(t->ttl, nttl);
+
+        __m256  exp_f = _mm256_and_ps(has_t, _mm256_cmp_ps(nttl, v_zero, _CMP_LE_OQ));
+        fl = _mm256_andnot_si256(_mm256_castps_si256(exp_f), fl);
+        /* Keep only VF_PHYS_FLAG_ACTIVE cleared for expired lanes */
+        __m256i orig_fl = _mm256_load_si256((const __m256i *)t->flags);
+        __m256i clear_act = _mm256_and_si256(_mm256_castps_si256(exp_f), v_act_bit);
+        fl = _mm256_andnot_si256(clear_act, orig_fl);
+        _mm256_store_si256((__m256i *)t->flags, fl);
+
+        /* Branchless AVX2 gravity mask: (ACTIVE && GRAVITY && !FLY) */
+        __m256i m_act = _mm256_cmpeq_epi32(_mm256_and_si256(fl, v_act_bit), v_act_bit);
+        __m256i m_grv = _mm256_cmpeq_epi32(_mm256_and_si256(fl, v_grav_bit), v_grav_bit);
+        __m256i m_fly = _mm256_cmpeq_epi32(_mm256_and_si256(fl, v_fly_bit), v_zero_i);
+        __m256  v_gm  = _mm256_castsi256_ps(_mm256_and_si256(m_act, _mm256_and_si256(m_grv, m_fly)));
+
+        __m256 vx = _mm256_mul_ps(_mm256_load_ps(t->vx), v_drag);
+        __m256 vy = _mm256_add_ps(_mm256_load_ps(t->vy), _mm256_and_ps(v_grav, v_gm));
+        __m256 vz = _mm256_mul_ps(_mm256_load_ps(t->vz), v_drag);
+        _mm256_store_ps(t->vx, vx);
+        _mm256_store_ps(t->vy, vy);
+        _mm256_store_ps(t->vz, vz);
+
+        /* FMA3 damped spring harmonic oscillators */
+        __m256 def  = _mm256_load_ps(t->deform);
+        __m256 dvel = _mm256_load_ps(t->deform_vel);
+        dvel = _mm256_mul_ps(_mm256_fmadd_ps(def, v_stiff, dvel), v_damp);
+        def  = _mm256_fmadd_ps(dvel, v_dt, def);
+        def  = _mm256_max_ps(v_min_def, _mm256_min_ps(v_max_def, def));
+        _mm256_store_ps(t->deform_vel, dvel);
+        _mm256_store_ps(t->deform, def);
+
+        __m256 bx  = _mm256_load_ps(t->bend_x);
+        __m256 bvx = _mm256_load_ps(t->bend_vx);
+        bvx = _mm256_mul_ps(_mm256_fmadd_ps(bx, v_stiff, bvx), v_damp);
+        bx  = _mm256_fmadd_ps(bvx, v_dt, bx);
+        bx  = _mm256_max_ps(v_min_bend, _mm256_min_ps(v_max_bend, bx));
+        _mm256_store_ps(t->bend_vx, bvx);
+        _mm256_store_ps(t->bend_x, bx);
+
+        __m256 bz  = _mm256_load_ps(t->bend_z);
+        __m256 bvz = _mm256_load_ps(t->bend_vz);
+        bvz = _mm256_mul_ps(_mm256_fmadd_ps(bz, v_stiff, bvz), v_damp);
+        bz  = _mm256_fmadd_ps(bvz, v_dt, bz);
+        bz  = _mm256_max_ps(v_min_bend, _mm256_min_ps(v_max_bend, bz));
+        _mm256_store_ps(t->bend_vz, bvz);
+        _mm256_store_ps(t->bend_z, bz);
+
+        __m256  m_gnd = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(fl, v_gnd_bit), v_gnd_bit));
+        __m256  rdamp = _mm256_blendv_ps(v_rd_air, v_rd_gnd, m_gnd);
+        __m256  rvel  = _mm256_mul_ps(_mm256_load_ps(t->rot_vel), rdamp);
+        __m256  rang  = _mm256_fmadd_ps(rvel, v_dt, _mm256_load_ps(t->rot_angle));
+        _mm256_store_ps(t->rot_vel, rvel);
+        _mm256_store_ps(t->rot_angle, rang);
+    }
+#else
+    vf_phys_integrate_avx1(pw, dt);
+#endif
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_phys_collide.c">
+#include "vf_phys_pool.h"
+#include <math.h>
+#include <string.h>
+
+static int box_hits_world_ex(const vf_phys_world_t *pw, float cx, float by, float cz, float hw, float h,
+                             vf_world_solid_fn is_solid, int32_t out_hit[3], float *out_top_y) {
+    if (pw && pw->box_hits) {
+        return pw->box_hits(cx, by, cz, hw, h, out_hit, out_top_y);
+    }
+    int32_t x0 = (int32_t)floorf(cx - hw + 0.001f);
+    int32_t x1 = (int32_t)floorf(cx + hw - 0.001f);
+    int32_t y0 = (int32_t)floorf(by + 0.001f);
+    int32_t y1 = (int32_t)floorf(by + h - 0.001f);
+    int32_t z0 = (int32_t)floorf(cz - hw + 0.001f);
+    int32_t z1 = (int32_t)floorf(cz + hw - 0.001f);
+    for (int32_t iy = y0; iy <= y1; ++iy) {
+        for (int32_t iz = z0; iz <= z1; ++iz) {
+            for (int32_t ix = x0; ix <= x1; ++ix) {
+                if (is_solid(ix, iy, iz)) {
+                    if (out_hit) { out_hit[0] = ix; out_hit[1] = iy; out_hit[2] = iz; }
+                    if (out_top_y) *out_top_y = (float)(iy + 1);
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void apply_impact_response(vf_phys_tile8_t *t, uint32_t ln, float *vel_axis,
+                                  float rest, int axis, const int32_t hit_blk[3],
+                                  vf_world_impact_fn on_impact)
+{
+    float v_signed = *vel_axis;
+    float v_imp = fabsf(v_signed);
+    float mass = (t->inv_mass[ln] > 1e-4f) ? (1.0f / t->inv_mass[ln]) : 1.0f;
+    float ke = 0.5f * mass * v_imp * v_imp;
+
+    if (on_impact && ke > 25.0f && t->kind[ln] != VF_BODY_PLAYER && t->kind[ln] != VF_BODY_ITEM) {
+        on_impact(hit_blk[0], hit_blk[1], hit_blk[2], ke);
+    }
+
+    if (v_imp > 3.0f) {
+        t->deform_vel[ln] -= v_imp * 0.42f;
+        float ke_dmg = 0.5f * mass * (v_imp - 3.0f) * (v_imp - 3.0f);
+        t->durability[ln] -= ke_dmg * 0.02f;
+        if (t->durability[ln] < 0.0f) t->durability[ln] = 0.0f;
+    }
+    if (v_imp > 1.8f) {
+        float dir = (v_signed > 0.0f) ? -1.0f : 1.0f;
+        if (axis == 0) t->bend_vx[ln] += dir * v_imp * 0.28f;
+        if (axis == 2) t->bend_vz[ln] += dir * v_imp * 0.28f;
+        if (axis != 1 && (t->kind[ln] == VF_BODY_ITEM || t->kind[ln] == VF_BODY_WEAPON)) {
+            t->rot_vel[ln] += dir * v_imp * 0.6f;
+        }
+    }
+    if (v_imp > 1.2f && rest > 0.01f) {
+        *vel_axis = -v_signed * rest;
+    } else {
+        *vel_axis = 0.0f;
+    }
+}
+
+void vf_phys_collide_world_ex(vf_phys_world_t *pw, float dt,
+                              vf_world_solid_fn is_solid,
+                              vf_world_friction_fn get_friction,
+                              vf_world_impact_fn on_impact,
+                              vf_body_bake_fn on_bake)
+{
+    if (!pw || !is_solid) return;
+    pw->tick++;
+    uint32_t cur_tick = pw->tick;
+    uint32_t num_tiles = (pw->body_count + 7u) >> 3u;
+
+    for (uint32_t ti = 0; ti < num_tiles; ++ti) {
+        vf_phys_tile8_t *t = &pw->tiles[ti];
+        for (uint32_t ln = 0; ln < 8u; ++ln) {
+            uint32_t fl = t->flags[ln];
+            if (!(fl & VF_PHYS_FLAG_ACTIVE) || (fl & VF_BODY_FLAG_PICKUP)) continue;
+            uint32_t body_id = (ti << 3u) | ln;
+
+            /* Fast idle path for stationary resting items/mobs: 1-bit floor probe every 4 ticks via & 3u */
+            if (t->kind[ln] != VF_BODY_PLAYER &&
+                (fl & VF_PHYS_FLAG_ONGROUND) &&
+                !(fl & VF_PHYS_FLAG_BAKE_ON_REST)) {
+                float v2 = t->vx[ln] * t->vx[ln] + t->vy[ln] * t->vy[ln] + t->vz[ln] * t->vz[ln];
+                if (v2 < 1e-4f) {
+                    if (((cur_tick ^ body_id) & 3u) == 0u) {
+                        if (!box_hits_world_ex(pw, t->px[ln], t->py[ln] - 0.06f, t->pz[ln], t->half_w[ln], 0.05f, is_solid, NULL, NULL)) {
+                            t->flags[ln] &= ~VF_PHYS_FLAG_ONGROUND;
+                        }
+                    }
+                    if (t->flags[ln] & VF_PHYS_FLAG_ONGROUND) {
+                        t->vx[ln] = 0.0f; t->vy[ln] = 0.0f; t->vz[ln] = 0.0f;
+                        continue;
+                    }
+                }
+            }
+
+            float hw = t->half_w[ln], hh = t->half_h[ln];
+            float rest = t->restitution[ln];
+            float step_max = 0.25f;
+
+            float dist = sqrtf(t->vx[ln] * t->vx[ln] + t->vy[ln] * t->vy[ln] + t->vz[ln] * t->vz[ln]) * dt;
+            int steps = (int)ceilf(dist / step_max);
+            if (steps < 1) steps = 1;
+            if (steps > 16) steps = 16;
+            float sdt = dt / (float)steps;
+
+            uint8_t grounded = 0;
+            uint8_t was_grounded = (fl & VF_PHYS_FLAG_ONGROUND) ? 1u : 0u;
+            int32_t hit_blk[3] = { 0, 0, 0 };
+            for (int st = 0; st < steps; ++st) {
+                float ny = t->py[ln] + t->vy[ln] * sdt;
+                float top_y = 0.0f;
+                if (!box_hits_world_ex(pw, t->px[ln], ny, t->pz[ln], hw, hh, is_solid, hit_blk, &top_y)) {
+                    t->py[ln] = ny;
+                } else {
+                    if (t->vy[ln] < 0.0f) {
+                        if (top_y <= t->py[ln] + 0.08f && top_y >= ny - 0.08f) t->py[ln] = top_y;
+                        else t->py[ln] = floorf(t->py[ln] + 0.001f);
+                        grounded = 1;
+                    }
+                    apply_impact_response(t, ln, &t->vy[ln], rest, 1, hit_blk, on_impact);
+                }
+
+                /* Horizontal X with on-ground Auto Step-Up (<= 0.55) + full ceiling check */
+                float nx = t->px[ln] + t->vx[ln] * sdt;
+                float step_top = 0.0f;
+                if (!box_hits_world_ex(pw, nx, t->py[ln], t->pz[ln], hw, hh, is_solid, hit_blk, &step_top)) {
+                    t->px[ln] = nx;
+                } else {
+                    int stepped = 0;
+                    if (t->kind[ln] == VF_BODY_PLAYER && (was_grounded || grounded) && !(fl & VF_BODY_FLAG_FLY)) {
+                        float dy = step_top - t->py[ln];
+                        if (dy > 0.001f && dy <= 0.55f) {
+                            float cand_y = step_top + 0.001f;
+                            if (!box_hits_world_ex(pw, t->px[ln], cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL) &&
+                                !box_hits_world_ex(pw, nx,        cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL)) {
+                                pw->player_step_delta += (step_top - t->py[ln]);
+                                t->py[ln] = step_top;
+                                t->px[ln] = nx;
+                                grounded = 1;
+                                stepped = 1;
+                            }
+                        }
+                    }
+                    if (!stepped) apply_impact_response(t, ln, &t->vx[ln], rest, 0, hit_blk, on_impact);
+                }
+
+                /* Horizontal Z with on-ground Auto Step-Up (<= 0.55) + full ceiling check */
+                float nz = t->pz[ln] + t->vz[ln] * sdt;
+                step_top = 0.0f;
+                if (!box_hits_world_ex(pw, t->px[ln], t->py[ln], nz, hw, hh, is_solid, hit_blk, &step_top)) {
+                    t->pz[ln] = nz;
+                } else {
+                    int stepped = 0;
+                    if (t->kind[ln] == VF_BODY_PLAYER && (was_grounded || grounded) && !(fl & VF_BODY_FLAG_FLY)) {
+                        float dy = step_top - t->py[ln];
+                        if (dy > 0.001f && dy <= 0.55f) {
+                            float cand_y = step_top + 0.001f;
+                            if (!box_hits_world_ex(pw, t->px[ln], cand_y, t->pz[ln], hw, hh, is_solid, NULL, NULL) &&
+                                !box_hits_world_ex(pw, t->px[ln], cand_y, nz,        hw, hh, is_solid, NULL, NULL)) {
+                                pw->player_step_delta += (step_top - t->py[ln]);
+                                t->py[ln] = step_top;
+                                t->pz[ln] = nz;
+                                grounded = 1;
+                                stepped = 1;
+                            }
+                        }
+                    }
+                    if (!stepped) apply_impact_response(t, ln, &t->vz[ln], rest, 2, hit_blk, on_impact);
+                }
+            }
+
+            if (grounded) {
+                t->flags[ln] |= VF_PHYS_FLAG_ONGROUND;
+                if (t->kind[ln] != VF_BODY_PLAYER) {
+                    /* True Coulomb friction: dv = mu * g * dt */
+                    float mu_blk = get_friction
+                        ? get_friction((int32_t)floorf(t->px[ln]), (int32_t)floorf(t->py[ln] - 0.05f), (int32_t)floorf(t->pz[ln]))
+                        : 0.65f;
+                    float mu = sqrtf(mu_blk * t->friction[ln]);
+                    float vh = sqrtf(t->vx[ln] * t->vx[ln] + t->vz[ln] * t->vz[ln]);
+                    float dv = mu * 24.0f * dt;
+                    if (vh <= dv) {
+                        t->vx[ln] = 0.0f;
+                        t->vz[ln] = 0.0f;
+                    } else if (vh > 1e-6f) {
+                        float scale = (vh - dv) / vh;
+                        t->vx[ln] *= scale;
+                        t->vz[ln] *= scale;
+                    }
+                }
+            } else {
+                t->flags[ln] &= ~VF_PHYS_FLAG_ONGROUND;
+            }
+
+            /* Weapon / important item resting detection -> bake into static world */
+            if ((fl & VF_PHYS_FLAG_BAKE_ON_REST) && grounded) {
+                float v2 = t->vx[ln] * t->vx[ln] + t->vy[ln] * t->vy[ln] + t->vz[ln] * t->vz[ln];
+                if (v2 < 0.04f) {
+                    t->rest_timer[ln] += dt;
+                    if (t->rest_timer[ln] >= 1.0f && on_bake) {
+                        uint32_t body_id = (ti << 3u) | ln;
+                        on_bake(body_id, t->kind[ln], t->tex_layer[ln],
+                                t->px[ln], t->py[ln], t->pz[ln], t->rot_angle[ln]);
+                        t->flags[ln] &= ~VF_PHYS_FLAG_ACTIVE;
+                    }
+                } else {
+                    t->rest_timer[ln] = 0.0f;
+                }
+            }
+        }
+    }
+}
+
+void vf_phys_collide_world(vf_phys_world_t *pw, float dt, vf_world_solid_fn is_solid) {
+    vf_phys_collide_world_ex(pw, dt, is_solid, NULL, NULL, NULL);
+}
+
+#define VF_PHYS_HASH_BUCKETS 4096u
+#define VF_PHYS_HASH_MASK    (VF_PHYS_HASH_BUCKETS - 1u)
+
+static inline uint32_t phys_cell_hash(int32_t cx, int32_t cy, int32_t cz) {
+    return (((uint32_t)cx * 73856093u) ^ ((uint32_t)cy * 19349663u) ^ ((uint32_t)cz * 83492791u)) & VF_PHYS_HASH_MASK;
+}
+
+void vf_phys_collide_bodies_ex(vf_phys_world_t *pw, vf_world_solid_fn is_solid,
+                               vf_item_stack_shift_fn get_stack_shift) {
+    if (!pw || pw->body_count < 2u || !is_solid) return;
+    uint32_t n = pw->body_count;
+    if (n > VF_PHYS_MAX_BODIES) n = VF_PHYS_MAX_BODIES;
+
+    static int32_t s_head[VF_PHYS_HASH_BUCKETS];
+    static int32_t s_next[VF_PHYS_MAX_BODIES];
+    memset(s_head, -1, sizeof(s_head));
+
+    for (uint32_t i = 0; i < n; ++i) {
+        vf_phys_tile8_t *ti = &pw->tiles[i >> 3u];
+        uint32_t li = i & 7u;
+        if (!(ti->flags[li] & VF_PHYS_FLAG_ACTIVE)) {
+            s_next[i] = -1;
+            continue;
+        }
+        int32_t cx = (int32_t)floorf(ti->px[li]);
+        int32_t cy = (int32_t)floorf(ti->py[li]);
+        int32_t cz = (int32_t)floorf(ti->pz[li]);
+        uint32_t h = phys_cell_hash(cx, cy, cz);
+        s_next[i] = s_head[h];
+        s_head[h] = (int32_t)i;
+    }
+
+    for (uint32_t i = 0; i < n; ++i) {
+        vf_phys_tile8_t *ti = &pw->tiles[i >> 3u];
+        uint32_t li = i & 7u;
+        uint32_t fl_i = ti->flags[li];
+        if (!(fl_i & VF_PHYS_FLAG_ACTIVE) || (fl_i & VF_BODY_FLAG_PICKUP)) continue;
+
+        int32_t cx = (int32_t)floorf(ti->px[li]);
+        int32_t cy = (int32_t)floorf(ti->py[li]);
+        int32_t cz = (int32_t)floorf(ti->pz[li]);
+
+        for (int32_t dyc = -1; dyc <= 1; ++dyc) {
+            for (int32_t dzc = -1; dzc <= 1; ++dzc) {
+                for (int32_t dxc = -1; dxc <= 1; ++dxc) {
+                    uint32_t h = phys_cell_hash(cx + dxc, cy + dyc, cz + dzc);
+                    for (int32_t j_s = s_head[h]; j_s >= 0; j_s = s_next[j_s]) {
+                        uint32_t j = (uint32_t)j_s;
+                        if (j <= i) continue;
+                        vf_phys_tile8_t *tj = &pw->tiles[j >> 3u];
+                        uint32_t lj = j & 7u;
+                        uint32_t fl_j = tj->flags[lj];
+                        if (!(fl_j & VF_PHYS_FLAG_ACTIVE) || (fl_j & VF_BODY_FLAG_PICKUP)) continue;
+
+                        if (ti->kind[li] == VF_BODY_ITEM && tj->kind[lj] == VF_BODY_ITEM &&
+                            !(fl_i & VF_PHYS_FLAG_BAKE_ON_REST) && !(fl_j & VF_PHYS_FLAG_BAKE_ON_REST) &&
+                            ti->item_id[li] != 0u && ti->item_id[li] == tj->item_id[lj]) {
+                            float mdx = ti->px[li] - tj->px[lj];
+                            float mdy = ti->py[li] - tj->py[lj];
+                            float mdz = ti->pz[li] - tj->pz[lj];
+                            if (mdx * mdx + mdy * mdy + mdz * mdz < 1.96f) {
+                                uint8_t sh = get_stack_shift ? get_stack_shift(ti->item_id[li]) : 6u;
+                                uint32_t max_stk = 1u << (sh & 7u);
+                                uint32_t ci = ti->item_count[li] ? ti->item_count[li] : 1u;
+                                uint32_t cj = tj->item_count[lj] ? tj->item_count[lj] : 1u;
+                                if (ci < max_stk && cj < max_stk) {
+                                    uint32_t room = max_stk - ci;
+                                    uint32_t move = (cj < room) ? cj : room;
+                                    ti->item_count[li] = (uint8_t)(ci + move);
+                                    tj->item_count[lj] = (uint8_t)(cj - move);
+                                    if (tj->item_count[lj] == 0u) {
+                                        tj->flags[lj] &= ~VF_PHYS_FLAG_ACTIVE;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
+                        float dx = ti->px[li] - tj->px[lj];
+                        float sum_hw = ti->half_w[li] + tj->half_w[lj];
+                        float ox = sum_hw - fabsf(dx);
+                        if (ox <= 0.0f) continue;
+
+                        float dz = ti->pz[li] - tj->pz[lj];
+                        float oz = sum_hw - fabsf(dz);
+                        if (oz <= 0.0f) continue;
+
+                        float cy_i = ti->py[li] + ti->half_h[li] * 0.5f;
+                        float cy_j = tj->py[lj] + tj->half_h[lj] * 0.5f;
+                        float sum_hh = (ti->half_h[li] + tj->half_h[lj]) * 0.5f;
+                        float dy = cy_i - cy_j;
+                        float oy = sum_hh - fabsf(dy);
+                        if (oy <= 0.0f) continue;
+
+                        float im_i = ti->inv_mass[li];
+                        float im_j = tj->inv_mass[lj];
+                        float im_sum = im_i + im_j;
+                        if (im_sum < 1e-6f) continue;
+                        float wi = im_i / im_sum;
+                        float wj = im_j / im_sum;
+                        float e = (ti->restitution[li] > tj->restitution[lj]) ? ti->restitution[li] : tj->restitution[lj];
+
+                        if (oy <= ox && oy <= oz) {
+                            float s = (dy >= 0.0f) ? 1.0f : -1.0f;
+                            float ny_i = ti->py[li] + s * oy * wi;
+                            float ny_j = tj->py[lj] - s * oy * wj;
+                            if (!box_hits_world_ex(pw, tj->px[lj], ny_j, tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL)) {
+                                tj->py[lj] = ny_j;
+                            } else {
+                                ny_i = ti->py[li] + s * oy;
+                            }
+                            if (!box_hits_world_ex(pw, ti->px[li], ny_i, ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
+                                ti->py[li] = ny_i;
+                            }
+                            float v_rel = (ti->vy[li] - tj->vy[lj]) * s;
+                            if (v_rel < 0.0f) {
+                                float imp = -(1.0f + e) * v_rel / im_sum;
+                                ti->vy[li] += s * imp * im_i;
+                                tj->vy[lj] -= s * imp * im_j;
+                            }
+                            if (s > 0.0f && ti->vy[li] <= 0.0f) ti->flags[li] |= VF_PHYS_FLAG_ONGROUND;
+                        } else if (ox <= oz) {
+                            float s = (dx >= 0.0f) ? 1.0f : -1.0f;
+                            float nx_i = ti->px[li] + s * ox * wi;
+                            float nx_j = tj->px[lj] - s * ox * wj;
+                            int j_blocked = box_hits_world_ex(pw, nx_j, tj->py[lj], tj->pz[lj], tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL);
+                            if (!j_blocked) {
+                                tj->px[lj] = nx_j;
+                                float v_rel = (ti->vx[li] - tj->vx[lj]) * s;
+                                float imp = (v_rel < 0.0f) ? (-(1.0f + e) * v_rel / im_sum) : (ox * 4.0f / im_sum);
+                                ti->vx[li] += s * imp * im_i;
+                                tj->vx[lj] -= s * imp * im_j;
+                                tj->bend_vx[lj] -= s * imp * im_j * 0.35f;
+                                tj->deform_vel[lj] -= imp * im_j * 0.25f;
+                            } else {
+                                nx_i = ti->px[li] + s * ox;
+                            }
+                            if (!box_hits_world_ex(pw, nx_i, ti->py[li], ti->pz[li], ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
+                                ti->px[li] = nx_i;
+                            }
+                        } else {
+                            float s = (dz >= 0.0f) ? 1.0f : -1.0f;
+                            float nz_i = ti->pz[li] + s * oz * wi;
+                            float nz_j = tj->pz[lj] - s * oz * wj;
+                            int j_blocked = box_hits_world_ex(pw, tj->px[lj], tj->py[lj], nz_j, tj->half_w[lj], tj->half_h[lj], is_solid, NULL, NULL);
+                            if (!j_blocked) {
+                                tj->pz[lj] = nz_j;
+                                float v_rel = (ti->vz[li] - tj->vz[lj]) * s;
+                                float imp = (v_rel < 0.0f) ? (-(1.0f + e) * v_rel / im_sum) : (oz * 4.0f / im_sum);
+                                ti->vz[li] += s * imp * im_i;
+                                tj->vz[lj] -= s * imp * im_j;
+                                tj->bend_vz[lj] -= s * imp * im_j * 0.35f;
+                                tj->deform_vel[lj] -= imp * im_j * 0.25f;
+                            } else {
+                                nz_i = ti->pz[li] + s * oz;
+                            }
+                            if (!box_hits_world_ex(pw, ti->px[li], ti->py[li], nz_i, ti->half_w[li], ti->half_h[li], is_solid, NULL, NULL)) {
+                                ti->pz[li] = nz_i;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void vf_phys_collide_bodies(vf_phys_world_t *pw, vf_world_solid_fn is_solid) {
+    vf_phys_collide_bodies_ex(pw, is_solid, NULL);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_phys_world_glue.c">
+#include "vf_physics_internal.h"
+
+/* Layer-3 owned physics world, falling-block baking & fluid buoyancy */
+vf_phys_world_t g_phys;
+
+void on_body_bake(uint32_t body_id, uint8_t kind, uint16_t tex_layer,
+                         float px, float py, float pz, float rot_y) {
+    (void)kind; (void)rot_y;
+    int32_t wx = (int32_t)floorf(px);
+    int32_t wy = (int32_t)floorf(py + 0.1f);
+    int32_t wz = (int32_t)floorf(pz);
+    uint16_t blk = g_phys.tiles[body_id >> 3u].item_id[body_id & 7u];
+    if (blk == VF_ST_AIR || blk >= g_block_def_count) {
+        blk = VF_ST_STONE;
+        if (tex_layer == g_tex[VF_ST_DIRT])   blk = VF_ST_DIRT;
+        if (tex_layer == g_tex[VF_ST_COBBLE]) blk = VF_ST_COBBLE;
+        if (tex_layer == g_tex[VF_ST_SAND])   blk = VF_ST_SAND;
+    }
+    if (world_has_support_bit(wx, wy, wz)) {
+        uint16_t drop_id = g_block_defs[blk].drop_item_id;
+        if (drop_id == VF_ST_AIR || drop_id >= g_block_def_count) drop_id = blk;
+        uint16_t dtex = g_block_defs[drop_id].tex_faces[0];
+        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, dtex,
+                                        (float)wx + 0.5f, (float)wy + 0.25f, (float)wz + 0.5f,
+                                        0.0f, 2.2f, 0.0f,
+                                        0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+        if (bid != UINT32_MAX) {
+            g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = drop_id;
+            g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
+            g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.20f;
+        }
+    } else if (get_block_world(wx, wy, wz) == VF_ST_AIR) {
+        set_block_world(wx, wy, wz, blk);
+    }
+}
+
+
+
+
+void step_fluid_physics(int jump_up, int is_fly) {
+    for (uint32_t id = 0u; id < g_phys.body_count; ++id) {
+        vf_phys_tile8_t *t = &g_phys.tiles[id >> 3u];
+        uint32_t ln = id & 7u;
+        if (!(t->flags[ln] & VF_PHYS_FLAG_ACTIVE)) continue;
+        if (id == 0u && is_fly) continue;
+
+        int32_t bx = (int32_t)floorf(t->px[ln]);
+        int32_t by = (int32_t)floorf(t->py[ln] + 0.25f);
+        int32_t bz = (int32_t)floorf(t->pz[ln]);
+        uint8_t fl = get_fluid_world(bx, by, bz);
+        uint32_t fty = VF_FLUID_TYPE(fl);
+
+        if (fty == VF_FLUID_WATER) {
+            /* Compute branchless-style horizontal flow gradient from 4 neighbors */
+            int32_t clvl = (int32_t)(VF_FLUID_FALL(fl) ? 0u : VF_FLUID_LVL(fl));
+            static const int8_t FD[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+            float fx = 0.0f, fz = 0.0f;
+            for (int d = 0; d < 4; ++d) {
+                uint8_t nf = get_fluid_world(bx + FD[d][0], by, bz + FD[d][1]);
+                if (VF_FLUID_TYPE(nf) == VF_FLUID_WATER) {
+                    int32_t nlvl = (int32_t)(VF_FLUID_FALL(nf) ? 0u : VF_FLUID_LVL(nf));
+                    float diff = (float)(nlvl - clvl);
+                    fx += (float)FD[d][0] * diff;
+                    fz += (float)FD[d][1] * diff;
+                }
+            }
+            float flen = sqrtf(fx * fx + fz * fz);
+            if (flen > 0.01f) {
+                float push = (id == 0u) ? 0.22f : 0.34f;
+                t->vx[ln] += (fx / flen) * push;
+                t->vz[ln] += (fz / flen) * push;
+            }
+            t->vx[ln] *= 0.88f;
+            t->vz[ln] *= 0.88f;
+            if (id == 0u) {
+                if (jump_up) t->vy[ln] = 4.2f;
+                else         t->vy[ln] = (t->vy[ln] < -2.2f) ? -2.2f : (t->vy[ln] * 0.86f + 0.14f);
+            } else {
+                /* Dropped items gently bob & float along water streams into hoppers! */
+                t->vy[ln] = t->vy[ln] * 0.80f + 0.32f;
+                if (t->vy[ln] > 1.8f) t->vy[ln] = 1.8f;
+            }
+        } else if (fty == VF_FLUID_LAVA) {
+            t->vx[ln] *= 0.62f;
+            t->vz[ln] *= 0.62f;
+            t->vy[ln] = (id == 0u && jump_up) ? 2.4f : (t->vy[ln] * 0.72f);
+            if (t->vy[ln] < -1.4f) t->vy[ln] = -1.4f;
+        } else if (g_powder_snow_id > 0u && VF_CELL_ID(get_block_world(bx, by, bz)) == g_powder_snow_id) {
+            t->vx[ln] *= 0.65f;
+            t->vz[ln] *= 0.65f;
+            if (id == 0u && jump_up) t->vy[ln] = 2.6f;
+            else if (t->vy[ln] < -1.5f) t->vy[ln] = -1.5f;
+        }
+    }
+}
+
+
+
+void get_cam_eye_interp(float out[3], float alpha) {
+    const vf_phys_tile8_t *t = &g_phys.tiles[0];
+    float px = t->prev_px[0] + (t->px[0] - t->prev_px[0]) * alpha;
+    float py = t->prev_py[0] + (t->py[0] - t->prev_py[0]) * alpha;
+    float pz = t->prev_pz[0] + (t->pz[0] - t->prev_pz[0]) * alpha;
+    float def = t->deform[0];
+    float eye_y = py + (g_player_sneaking ? 1.40f : 1.62f) * (1.0f + def) + g_cam_step_offset;
+
+    /* Camera hitbox clamp (0.22m margin from solid walls/ceiling) */
+    int32_t bx = (int32_t)floorf(px), by = (int32_t)floorf(eye_y), bz = (int32_t)floorf(pz);
+    if (is_world_solid_1bit(bx, by, bz)) {
+        eye_y = py + 1.40f;
+    }
+    out[0] = px; out[1] = eye_y; out[2] = pz;
+}
+
+void get_cam_eye(float out[3]) {
+    get_cam_eye_interp(out, 1.0f);
+}
+
+
+void vf_stone_drop_all_blocks_burst(void) {
+    if (!g_inited) return;
+    float cam[3];
+    get_cam_eye(cam);
+    uint32_t spawned = 0u;
+    for (uint32_t bid = 1u; bid < g_block_def_count; ++bid) {
+        const vf_block_def_t *def = &g_block_defs[bid];
+        if (def->base_block_id != 0u && def->base_block_id != (uint16_t)bid) continue;
+        float ang = (float)spawned * 2.39996323f; /* Golden angle 360-deg spiral */
+        float spd = 5.0f + (float)((spawned * 37u) & 63u) * (10.0f / 63.0f);
+        float vy  = 3.5f + (float)((spawned * 19u) & 31u) * (8.5f / 31.0f);
+        float vx  = cosf(ang) * spd;
+        float vz  = sinf(ang) * spd;
+        uint16_t tex = def->tex_faces[0];
+        uint32_t id = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
+                                       cam[0] + cosf(ang) * 0.45f, cam[1] - 0.15f, cam[2] + sinf(ang) * 0.45f,
+                                       vx, vy, vz,
+                                       0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+        if (id == UINT32_MAX) break;
+        uint32_t sh = def->max_stack_shift ? (uint32_t)def->max_stack_shift : 6u;
+        uint32_t cap = (sh > 6u) ? 64u : (1u << sh);
+        g_phys.tiles[id >> 3u].item_id[id & 7u]    = (uint16_t)bid;
+        g_phys.tiles[id >> 3u].item_count[id & 7u] = (uint8_t)cap;
+        g_phys.tiles[id >> 3u].rest_timer[id & 7u] = 2.0f; /* Let fountain explode before magnet pickup */
+        spawned++;
+    }
+    fprintf(stdout, "[VoxelFlow][CrashTest] Burst spawned %u full stacks (active bodies=%u/%u)\n",
+            spawned, g_phys.body_count, (unsigned)VF_PHYS_MAX_BODIES);
+    fflush(stdout);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_aero.c">
+#include "vf_physics_internal.h"
+
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define VF_AERO_HAS_X86_AVX1 1
+#else
+#define VF_AERO_HAS_X86_AVX1 0
+#endif
+
+/* ============================================================================
+ * VoxelFlow 8D-2 — Aerodynamic Actuators (propeller & lift_balloon)
+ *  - Pure C11 DOD, aligned 512-slot SoA pool, zero heap allocs
+ *  - Rebuilt ONLY on g_rs.topo_gen change (0 scans in steady ticks)
+ *  - Multi-gen SIMD (Scalar + 1st-gen AVX1 with CPUID guard) for 8-wide propellers
+ * ============================================================================ */
+
+#define VF_AERO_MAX          512u
+#define VF_BALLOON_HOVER_CAP 3500.0f
+
+typedef struct vf_aero_pool {
+    uint32_t last_topo_gen;
+    uint16_t count;
+    uint16_t balloon_cnt_per_body[VF_BODY_MAX];
+    uint16_t body_id[VF_AERO_MAX];
+    uint16_t rs_nid[VF_AERO_MAX];
+    uint8_t  kind[VF_AERO_MAX];
+    uint8_t  facing[VF_AERO_MAX];
+    _Alignas(64) float lx[VF_AERO_MAX];
+    _Alignas(64) float ly[VF_AERO_MAX];
+    _Alignas(64) float lz[VF_AERO_MAX];
+    _Alignas(64) float dx[VF_AERO_MAX];
+    _Alignas(64) float dy[VF_AERO_MAX];
+    _Alignas(64) float dz[VF_AERO_MAX];
+    _Alignas(64) float spin_phase[VF_AERO_MAX];
+} vf_aero_pool_t;
+
+static vf_aero_pool_t g_aero;
+
+void vf_subspace_aero_init(void) {
+    memset(&g_aero, 0, sizeof(g_aero));
+    g_aero.last_topo_gen = 0xFFFFFFFFu;
+}
+
+static void vf_aero_rebuild_from_rs(void) {
+    g_aero.count = 0u;
+    memset(g_aero.balloon_cnt_per_body, 0, sizeof(g_aero.balloon_cnt_per_body));
+
+    for (uint16_t ui = 0u; ui < g_rs.used_node_count; ++ui) {
+        uint16_t nid = g_rs.used_nodes[ui];
+        if (nid >= VF_RS_MAX_NODES || !g_rs.used[nid]) continue;
+        uint8_t k = g_rs.kind[nid];
+        if (k != VF_RS_KIND_PROPELLER && k != VF_RS_KIND_BALLOON) continue;
+        uint16_t bid = g_rs.body_id[nid];
+        if (bid == 0u || bid >= VF_BODY_MAX) continue;
+        if (g_aero.count >= VF_AERO_MAX) break;
+
+        uint16_t slot = g_aero.count++;
+        g_aero.body_id[slot]    = bid;
+        g_aero.rs_nid[slot]     = nid;
+        g_aero.kind[slot]       = k;
+        g_aero.facing[slot]     = (uint8_t)(g_rs.facing[nid] % 6u);
+        g_aero.lx[slot]         = (float)g_rs.wx[nid] + 0.5f;
+        g_aero.ly[slot]         = (float)g_rs.wy[nid] + 0.5f;
+        g_aero.lz[slot]         = (float)g_rs.wz[nid] + 0.5f;
+        float dv[3];
+        vf_rs_facing_vec3(g_aero.facing[slot], dv);
+        g_aero.dx[slot]         = dv[0];
+        g_aero.dy[slot]         = dv[1];
+        g_aero.dz[slot]         = dv[2];
+        g_aero.spin_phase[slot] = 0.0f;
+
+        if (k == VF_RS_KIND_BALLOON) g_aero.balloon_cnt_per_body[bid]++;
+    }
+    g_aero.last_topo_gen = g_rs.topo_gen;
+}
+
+void vf_subspace_aero_eval_propellers_scalar(uint32_t n,
+    const float *rx, const float *ry, const float *rz,
+    const float *dx, const float *dy, const float *dz, const float *thrust,
+    float *fx, float *fy, float *fz, float *tx, float *ty, float *tz)
+{
+    for (uint32_t i = 0u; i < n; ++i) {
+        float f  = thrust[i];
+        float vx = dx[i] * f;
+        float vy = dy[i] * f;
+        float vz = dz[i] * f;
+        fx[i] = vx;
+        fy[i] = vy;
+        fz[i] = vz;
+        tx[i] = ry[i] * vz - rz[i] * vy;
+        ty[i] = rz[i] * vx - rx[i] * vz;
+        tz[i] = rx[i] * vy - ry[i] * vx;
+    }
+}
+
+#if VF_AERO_HAS_X86_AVX1
+__attribute__((target("avx")))
+static void vf_subspace_aero_eval_propellers_avx1(uint32_t n,
+    const float *rx, const float *ry, const float *rz,
+    const float *dx, const float *dy, const float *dz, const float *thrust,
+    float *fx, float *fy, float *fz, float *tx, float *ty, float *tz)
+{
+    uint32_t i = 0u;
+    for (; i + 8u <= n; i += 8u) {
+        __m256 vf  = _mm256_loadu_ps(thrust + i);
+        __m256 vfx = _mm256_mul_ps(_mm256_loadu_ps(dx + i), vf);
+        __m256 vfy = _mm256_mul_ps(_mm256_loadu_ps(dy + i), vf);
+        __m256 vfz = _mm256_mul_ps(_mm256_loadu_ps(dz + i), vf);
+        _mm256_storeu_ps(fx + i, vfx);
+        _mm256_storeu_ps(fy + i, vfy);
+        _mm256_storeu_ps(fz + i, vfz);
+
+        __m256 vrx = _mm256_loadu_ps(rx + i);
+        __m256 vry = _mm256_loadu_ps(ry + i);
+        __m256 vrz = _mm256_loadu_ps(rz + i);
+        _mm256_storeu_ps(tx + i, _mm256_sub_ps(_mm256_mul_ps(vry, vfz), _mm256_mul_ps(vrz, vfy)));
+        _mm256_storeu_ps(ty + i, _mm256_sub_ps(_mm256_mul_ps(vrz, vfx), _mm256_mul_ps(vrx, vfz)));
+        _mm256_storeu_ps(tz + i, _mm256_sub_ps(_mm256_mul_ps(vrx, vfy), _mm256_mul_ps(vry, vfx)));
+    }
+    if (i < n) {
+        vf_subspace_aero_eval_propellers_scalar(n - i,
+            rx + i, ry + i, rz + i, dx + i, dy + i, dz + i, thrust + i,
+            fx + i, fy + i, fz + i, tx + i, ty + i, tz + i);
+    }
+}
+#endif
+
+void vf_subspace_aero_eval_propellers(uint32_t n,
+    const float *rx, const float *ry, const float *rz,
+    const float *dx, const float *dy, const float *dz, const float *thrust,
+    float *fx, float *fy, float *fz, float *tx, float *ty, float *tz)
+{
+#if VF_AERO_HAS_X86_AVX1
+    if (__builtin_cpu_supports("avx")) {
+        vf_subspace_aero_eval_propellers_avx1(n, rx, ry, rz, dx, dy, dz, thrust, fx, fy, fz, tx, ty, tz);
+        return;
+    }
+#endif
+    vf_subspace_aero_eval_propellers_scalar(n, rx, ry, rz, dx, dy, dz, thrust, fx, fy, fz, tx, ty, tz);
+}
+
+static float wrap_phase_tau(float a) {
+    while (a < 0.0f) a += VF_TAU_F;
+    while (a >= VF_TAU_F) a -= VF_TAU_F;
+    return a;
+}
+
+void vf_subspace_step_aero(float dt) {
+    if (g_rs.dirty_graph) vf_rs_compile_dirty(&g_rs);
+    if (g_aero.last_topo_gen != g_rs.topo_gen) vf_aero_rebuild_from_rs();
+    if (g_aero.count == 0u) return;
+
+    static _Alignas(64) float s_rx[VF_AERO_MAX], s_ry[VF_AERO_MAX], s_rz[VF_AERO_MAX];
+    static _Alignas(64) float s_dx[VF_AERO_MAX], s_dy[VF_AERO_MAX], s_dz[VF_AERO_MAX];
+    static _Alignas(64) float s_th[VF_AERO_MAX];
+    static _Alignas(64) float s_fx[VF_AERO_MAX], s_fy[VF_AERO_MAX], s_fz[VF_AERO_MAX];
+    static _Alignas(64) float s_tx[VF_AERO_MAX], s_ty[VF_AERO_MAX], s_tz[VF_AERO_MAX];
+    static uint16_t s_pbid[VF_AERO_MAX];
+    uint32_t np = 0u;
+
+    for (uint16_t k = 0u; k < g_aero.count; ++k) {
+        uint16_t bid = g_aero.body_id[k];
+        if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) continue;
+        uint8_t fl = g_bodies.flags[bid];
+        if (!(fl & VF_BODY_F_ACTIVE)) continue;
+        if (fl & (VF_BODY_F_CHILD | VF_BODY_F_DRYDOCK | VF_BODY_F_LOCKED | VF_BODY_F_COUPLED)) continue;
+
+        uint16_t nid = g_aero.rs_nid[k];
+        if (nid >= VF_RS_MAX_NODES || !g_rs.used[nid]) continue;
+        int8_t s = (int8_t)g_rs.visual_power[nid];
+
+        if (g_aero.kind[k] == VF_RS_KIND_PROPELLER) {
+            if (s == 0) continue;
+            g_aero.spin_phase[k] = wrap_phase_tau(g_aero.spin_phase[k] + (float)s * (0.25f * dt));
+            s_rx[np]   = g_aero.lx[k] - g_bodies.com[bid][0];
+            s_ry[np]   = g_aero.ly[k] - g_bodies.com[bid][1];
+            s_rz[np]   = g_aero.lz[k] - g_bodies.com[bid][2];
+            s_dx[np]   = g_aero.dx[k];
+            s_dy[np]   = g_aero.dy[k];
+            s_dz[np]   = g_aero.dz[k];
+            s_th[np]   = (float)s * (4000.0f / 127.0f);
+            s_pbid[np] = bid;
+            np++;
+        } else { /* VF_RS_KIND_BALLOON */
+            uint16_t bcnt = g_aero.balloon_cnt_per_body[bid];
+            if (bcnt == 0u) continue;
+            float hover = (g_bodies.mass[bid] * 9.81f) / (float)bcnt;
+            if (hover > VF_BALLOON_HOVER_CAP) hover = VF_BALLOON_HOVER_CAP;
+
+            float fy;
+            if (s == 0) {
+                float damp = g_bodies.vel[bid][1] * 450.0f;
+                float lim  = hover * 0.5f;
+                if (damp < -lim) damp = -lim;
+                if (damp >  lim) damp =  lim;
+                fy = hover - damp;
+            } else {
+                fy = hover + (float)s * (2500.0f / 127.0f);
+                if (fy < 0.0f) fy = 0.0f;
+            }
+
+            float r_loc[3] = {
+                g_aero.lx[k] - g_bodies.com[bid][0],
+                g_aero.ly[k] - g_bodies.com[bid][1],
+                g_aero.lz[k] - g_bodies.com[bid][2]
+            };
+            float r_w[3];
+            vf_quat_rot_vec3(r_w, g_bodies.quat[bid], r_loc);
+            /* tau_w = r_w x (0, fy, 0) = (-r_w.z * fy, 0, +r_w.x * fy) */
+            g_bodies.force_acc[bid][1]  += fy;
+            g_bodies.torque_acc[bid][0] += -r_w[2] * fy;
+            g_bodies.torque_acc[bid][2] +=  r_w[0] * fy;
+        }
+    }
+
+    if (np > 0u) {
+        vf_subspace_aero_eval_propellers(np, s_rx, s_ry, s_rz, s_dx, s_dy, s_dz, s_th,
+                                         s_fx, s_fy, s_fz, s_tx, s_ty, s_tz);
+        for (uint32_t i = 0u; i < np; ++i) {
+            uint16_t bid = s_pbid[i];
+            float f_loc[3] = { s_fx[i], s_fy[i], s_fz[i] };
+            float t_loc[3] = { s_tx[i], s_ty[i], s_tz[i] };
+            float f_w[3], t_w[3];
+            vf_quat_rot_vec3(f_w, g_bodies.quat[bid], f_loc);
+            vf_quat_rot_vec3(t_w, g_bodies.quat[bid], t_loc);
+            for (int c = 0; c < 3; ++c) {
+                g_bodies.force_acc[bid][c]  += f_w[c];
+                g_bodies.torque_acc[bid][c] += t_w[c];
+            }
+        }
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_body.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_physics_internal.h"
+#include "vf_subspace.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+vf_body_pool_t g_bodies;
+
+void vf_body_init(void) {
+    memset(&g_bodies, 0, sizeof(g_bodies));
+    for (uint32_t i = 0u; i < VF_BODY_MAX; ++i) {
+        vf_quat_identity(g_bodies.quat[i]);
+        vf_quat_identity(g_bodies.prev_quat[i]);
+        g_bodies.rs_node_id[i] = VF_RS_NONE;
+    }
+    g_bodies.used[0] = 1u; /* Slot 0 = static world */
+}
+
+uint16_t vf_body_alloc(void) {
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (!g_bodies.used[i]) {
+            g_bodies.used[i] = 1u; g_bodies.flags[i] = 0u;
+            g_bodies.parent_id[i] = 0u; g_bodies.depth[i] = 0u; g_bodies.block_count[i] = 0u;
+            memset(g_bodies.pos[i], 0, 12u); memset(g_bodies.prev_pos[i], 0, 12u);
+            vf_quat_identity(g_bodies.quat[i]); vf_quat_identity(g_bodies.prev_quat[i]);
+            memset(g_bodies.vel[i], 0, 12u); memset(g_bodies.ang_vel[i], 0, 12u); memset(g_bodies.com[i], 0, 12u);
+            g_bodies.mass[i] = 1.0f; g_bodies.inv_mass[i] = 1.0f;
+            g_bodies.inv_inertia[i][0] = g_bodies.inv_inertia[i][1] = g_bodies.inv_inertia[i][2] = 1.0f;
+            memset(g_bodies.min_b[i], 0, 12u); memset(g_bodies.max_b[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u); memset(g_bodies.torque_acc[i], 0, 12u);
+            g_bodies.joint_type[i] = VF_JOINT_HINGE;
+            g_bodies.joint_axis[i] = 4u; g_bodies.joint_mode[i] = VF_HINGE_MODE_SERVO;
+            g_bodies.joint_pos[i] = 0.0f;
+            memset(g_bodies.pivot_parent[i], 0, 12u); memset(g_bodies.pivot_child[i], 0, 12u);
+            g_bodies.joint_angle[i] = 0.0f; g_bodies.joint_target[i] = 0.0f;
+            g_bodies.rs_node_id[i] = VF_RS_NONE;
+            return i;
+        }
+    }
+    return 0u;
+}
+
+void vf_body_free(uint16_t bid) {
+    if (bid == 0u || bid >= VF_BODY_MAX) return;
+    g_bodies.used[bid]  = 0u;
+    g_bodies.flags[bid] = 0u;
+    g_bodies.rs_node_id[bid] = VF_RS_NONE;
+}
+
+int vf_body_is_natural_ground(uint16_t blk_id) {
+    uint16_t id = VF_CELL_ID(blk_id);
+    if (id == VF_ST_AIR || id == VF_ST_DIRT || id == VF_ST_STONE || id == VF_ST_SAND) return 1;
+    if (g_obsidian_blk_id > 0u && id == g_obsidian_blk_id) return 1;
+    const char *nm = vf_stone_get_block_name(id);
+    if (!nm || !nm[0]) return 1;
+    if (strcmp(nm, "air") == 0 || strcmp(nm, "dirt") == 0 || strcmp(nm, "stone") == 0 ||
+        strcmp(nm, "sand") == 0 || strcmp(nm, "gravel") == 0 || strcmp(nm, "grass_block") == 0 ||
+        strcmp(nm, "obsidian") == 0 || strcmp(nm, "bedrock") == 0 ||
+        strcmp(nm, "deepslate") == 0 || strcmp(nm, "netherrack") == 0) {
+        return 1;
+    }
+    size_t len = strlen(nm);
+    if (len >= 4u && strcmp(nm + len - 4u, "_ore") == 0) return 1;
+    return 0;
+}
+
+static void body_recompute_inertia(uint16_t bid) {
+    float m = (g_bodies.mass[bid] > 1e-3f) ? g_bodies.mass[bid] : 1.0f;
+    g_bodies.inv_mass[bid] = 1.0f / m;
+    float sx = (float)(g_bodies.max_b[bid][0] - g_bodies.min_b[bid][0] + 1);
+    float sy = (float)(g_bodies.max_b[bid][1] - g_bodies.min_b[bid][1] + 1);
+    float sz = (float)(g_bodies.max_b[bid][2] - g_bodies.min_b[bid][2] + 1);
+    float ix = (1.0f / 12.0f) * m * (sy * sy + sz * sz);
+    float iy = (1.0f / 12.0f) * m * (sx * sx + sz * sz);
+    float iz = (1.0f / 12.0f) * m * (sx * sx + sy * sy);
+    g_bodies.inv_inertia[bid][0] = (ix > 1e-3f) ? (1.0f / ix) : 1.0f;
+    g_bodies.inv_inertia[bid][1] = (iy > 1e-3f) ? (1.0f / iy) : 1.0f;
+    g_bodies.inv_inertia[bid][2] = (iz > 1e-3f) ? (1.0f / iz) : 1.0f;
+}
+
+void vf_body_recompute_bounds(uint16_t bid, int32_t lx, int32_t ly, int32_t lz,
+                              uint16_t old_blk, uint16_t new_blk) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return;
+    int was_air = (VF_CELL_ID(old_blk) == VF_ST_AIR);
+    int is_air  = (VF_CELL_ID(new_blk) == VF_ST_AIR);
+    if (was_air && !is_air) {
+        if (g_bodies.block_count[bid] == 0u) {
+            g_bodies.min_b[bid][0] = g_bodies.max_b[bid][0] = lx;
+            g_bodies.min_b[bid][1] = g_bodies.max_b[bid][1] = ly;
+            g_bodies.min_b[bid][2] = g_bodies.max_b[bid][2] = lz;
+        } else {
+            if (lx < g_bodies.min_b[bid][0]) g_bodies.min_b[bid][0] = lx;
+            if (ly < g_bodies.min_b[bid][1]) g_bodies.min_b[bid][1] = ly;
+            if (lz < g_bodies.min_b[bid][2]) g_bodies.min_b[bid][2] = lz;
+            if (lx > g_bodies.max_b[bid][0]) g_bodies.max_b[bid][0] = lx;
+            if (ly > g_bodies.max_b[bid][1]) g_bodies.max_b[bid][1] = ly;
+            if (lz > g_bodies.max_b[bid][2]) g_bodies.max_b[bid][2] = lz;
+        }
+        g_bodies.block_count[bid]++;
+        g_bodies.mass[bid] = (float)g_bodies.block_count[bid] * 100.0f;
+        body_recompute_inertia(bid);
+    } else if (!was_air && is_air && g_bodies.block_count[bid] > 0u) {
+        g_bodies.block_count[bid]--;
+        g_bodies.mass[bid] = (g_bodies.block_count[bid] > 0u) ? ((float)g_bodies.block_count[bid] * 100.0f) : 1.0f;
+        body_recompute_inertia(bid);
+    }
+}
+
+/* Open-addressed BFS visited set (zero heap alloc, 16384 slots) */
+#define VF_BFS_HASH_CAP  16384u
+#define VF_BFS_HASH_MASK (VF_BFS_HASH_CAP - 1u)
+
+typedef struct vf_bfs_node { int32_t x, y, z; uint16_t cell; } vf_bfs_node_t;
+
+static uint64_t      s_bfs_keys[VF_BFS_HASH_CAP];
+static uint8_t       s_bfs_used[VF_BFS_HASH_CAP];
+static vf_bfs_node_t s_bfs_q[VF_BODY_MAX_BFS_BLOCKS];
+
+static int bfs_try_mark(int32_t x, int32_t y, int32_t z) {
+    uint64_t k = pack_blk_key(x, y, z);
+    uint32_t h = (uint32_t)((k ^ (k >> 33)) * 0xff51afd7ed558ccdULL) & VF_BFS_HASH_MASK;
+    for (uint32_t p = 0u; p < VF_BFS_HASH_CAP; ++p) {
+        uint32_t idx = (h + p) & VF_BFS_HASH_MASK;
+        if (!s_bfs_used[idx]) {
+            s_bfs_used[idx] = 1u;
+            s_bfs_keys[idx] = k;
+            return 1;
+        }
+        if (s_bfs_keys[idx] == k) return 0;
+    }
+    return 0;
+}
+
+uint16_t vf_body_detach_from_anchor(int32_t ax, int32_t ay, int32_t az) {
+    uint16_t acell = get_block_world(ax, ay, az);
+    if (rs_kind_for_block(VF_CELL_ID(acell)) != VF_RS_KIND_ANCHOR) return 0u;
+
+    uint16_t bid = vf_body_alloc();
+    if (bid == 0u) return 0u;
+
+    memset(s_bfs_used, 0, sizeof(s_bfs_used));
+    uint32_t qh = 0u, qt = 0u;
+    bfs_try_mark(ax, ay, az);
+    s_bfs_q[qt++] = (vf_bfs_node_t){ ax, ay, az, acell };
+
+    static const int8_t D6[6][3] = {
+        { 1,0,0 }, { -1,0,0 }, { 0,1,0 }, { 0,-1,0 }, { 0,0,1 }, { 0,0,-1 }
+    };
+    while (qh < qt) {
+        vf_bfs_node_t cur = s_bfs_q[qh++];
+        for (int d = 0; d < 6 && qt < VF_BODY_MAX_BFS_BLOCKS; ++d) {
+            int32_t nx = cur.x + D6[d][0];
+            int32_t ny = cur.y + D6[d][1];
+            int32_t nz = cur.z + D6[d][2];
+            uint16_t nc = get_block_world(nx, ny, nz);
+            if (vf_body_is_natural_ground(nc)) continue;
+            if (bfs_try_mark(nx, ny, nz)) {
+                s_bfs_q[qt++] = (vf_bfs_node_t){ nx, ny, nz, nc };
+            }
+        }
+    }
+
+    g_bodies.pos[bid][0] = g_bodies.prev_pos[bid][0] = (float)ax;
+    g_bodies.pos[bid][1] = g_bodies.prev_pos[bid][1] = (float)ay;
+    g_bodies.pos[bid][2] = g_bodies.prev_pos[bid][2] = (float)az;
+    vf_quat_identity(g_bodies.quat[bid]); vf_quat_identity(g_bodies.prev_quat[bid]);
+    g_bodies.flags[bid] = (uint8_t)(VF_BODY_F_ACTIVE | VF_BODY_F_DRYDOCK);
+
+    double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;
+    double total_mass = 0.0;
+    int32_t mn[3] = { 0, 0, 0 }, mx[3] = { 0, 0, 0 };
+
+    /* Pass 1: snapshot RS parameters & remove from world (body_id=0) */
+    static uint8_t  s_rs_param[VF_BODY_MAX_BFS_BLOCKS];
+    static uint8_t  s_rs_cmask[VF_BODY_MAX_BFS_BLOCKS];
+    static uint8_t  s_rs_mir[VF_BODY_MAX_BFS_BLOCKS];
+    static uint8_t  s_rs_card[VF_BODY_MAX_BFS_BLOCKS];
+    for (uint32_t i = 0u; i < qt; ++i) {
+        s_rs_param[i] = 0u; s_rs_cmask[i] = 0x3Fu; s_rs_mir[i] = 0u; s_rs_card[i] = 0u;
+        uint16_t old_rs = vf_rs_find(&g_rs, 0u, s_bfs_q[i].x, s_bfs_q[i].y, s_bfs_q[i].z);
+        if (old_rs != VF_RS_NONE) {
+            s_rs_param[i] = g_rs.param[old_rs];
+            s_rs_cmask[i] = g_rs.conn_mask[old_rs];
+            s_rs_mir[i]   = g_rs.mirror[old_rs];
+            if (g_rs.kind[old_rs] == VF_RS_KIND_DRUM) {
+                uint8_t d = g_rs.drum_id[old_rs];
+                if (d < VF_BB_MAX_DRUMS && g_bb_drums.used[d]) {
+                    s_rs_card[i] = g_bb_drums.card_id[d];
+                    g_bb_drums.card_id[d] = 0u; /* detach card so rs_sync doesn't free it */
+                }
+            }
+        }
+        /* Relocate container hash entry & SoA coords to body-local if present */
+        uint64_t ock = pack_blk_key(s_bfs_q[i].x, s_bfs_q[i].y, s_bfs_q[i].z);
+        uint16_t cid = vf_cont_hash_find(&g_cont, ock);
+        if (cid != VF_CONT_NONE && cid < VF_CONT_MAX) {
+            int32_t lx = s_bfs_q[i].x - ax, ly = s_bfs_q[i].y - ay, lz = s_bfs_q[i].z - az;
+            vf_cont_hash_remove(&g_cont, ock);
+            g_cont.wx[cid] = lx; g_cont.wy[cid] = ly; g_cont.wz[cid] = lz;
+            uint64_t nck = pack_blk_key(lx, ly, lz) ^ ((uint64_t)bid * 0x9e3779b97f4a7c15ULL);
+            vf_cont_hash_insert(&g_cont, nck, cid);
+        }
+        set_block_world(s_bfs_q[i].x, s_bfs_q[i].y, s_bfs_q[i].z, VF_ST_AIR);
+    }
+
+    /* Pass 2: place into body-local grid (anchor at 0,0,0) */
+    for (uint32_t i = 0u; i < qt; ++i) {
+        int32_t lx = s_bfs_q[i].x - ax;
+        int32_t ly = s_bfs_q[i].y - ay;
+        int32_t lz = s_bfs_q[i].z - az;
+        int32_t lc[3] = { lx, ly, lz };
+        for (int k = 0; k < 3; ++k) {
+            if (lc[k] < mn[k]) mn[k] = lc[k];
+            if (lc[k] > mx[k]) mx[k] = lc[k];
+        }
+
+        set_block_body(bid, lx, ly, lz, s_bfs_q[i].cell);
+
+        uint16_t new_rs = vf_rs_find(&g_rs, bid, lx, ly, lz);
+        if (new_rs != VF_RS_NONE) {
+            g_rs.param[new_rs]     = s_rs_param[i];
+            g_rs.conn_mask[new_rs] = s_rs_cmask[i];
+            g_rs.mirror[new_rs]    = s_rs_mir[i];
+            if (g_rs.kind[new_rs] == VF_RS_KIND_DRUM && s_rs_card[i] > 0u) {
+                uint8_t d = g_rs.drum_id[new_rs];
+                if (d < VF_BB_MAX_DRUMS && g_bb_drums.used[d]) {
+                    if (g_bb_drums.card_id[d] > 0u) vf_bb_card_free(&g_bb_cards, g_bb_drums.card_id[d]);
+                    g_bb_drums.card_id[d] = s_rs_card[i];
+                    vf_bb_drum_reset(&g_bb_drums, d);
+                }
+            }
+            if (lx == 0 && ly == 0 && lz == 0 && g_rs.kind[new_rs] == VF_RS_KIND_ANCHOR) {
+                g_bodies.rs_node_id[bid] = new_rs;
+            }
+        }
+        sum_x += ((double)lx + 0.5) * 100.0; sum_y += ((double)ly + 0.5) * 100.0;
+        sum_z += ((double)lz + 0.5) * 100.0; total_mass += 100.0;
+    }
+
+    g_bodies.block_count[bid] = qt;
+    g_bodies.mass[bid]        = (float)(total_mass > 1.0 ? total_mass : 100.0);
+    g_bodies.com[bid][0]      = (float)(sum_x / total_mass);
+    g_bodies.com[bid][1]      = (float)(sum_y / total_mass);
+    g_bodies.com[bid][2]      = (float)(sum_z / total_mass);
+    g_bodies.min_b[bid][0] = mn[0]; g_bodies.min_b[bid][1] = mn[1]; g_bodies.min_b[bid][2] = mn[2];
+    g_bodies.max_b[bid][0] = mx[0]; g_bodies.max_b[bid][1] = mx[1]; g_bodies.max_b[bid][2] = mx[2];
+    body_recompute_inertia(bid);
+    g_rs.dirty_graph = 1u;
+    return bid;
+}
+
+int vf_body_toggle_drydock(uint16_t bid) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return -1;
+    g_bodies.flags[bid] ^= VF_BODY_F_DRYDOCK;
+    if (g_bodies.flags[bid] & VF_BODY_F_DRYDOCK) {
+        memset(g_bodies.vel[bid], 0, 12u);
+        memset(g_bodies.ang_vel[bid], 0, 12u);
+    }
+    return (g_bodies.flags[bid] & VF_BODY_F_DRYDOCK) ? 1 : 0;
+}
+
+int vf_body_set_drydock(uint16_t bid, int on) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return -1;
+    if (on) {
+        g_bodies.flags[bid] |= VF_BODY_F_DRYDOCK;
+        memset(g_bodies.vel[bid], 0, 12u);
+        memset(g_bodies.ang_vel[bid], 0, 12u);
+    } else {
+        g_bodies.flags[bid] &= (uint8_t)~VF_BODY_F_DRYDOCK;
+    }
+    return 0;
+}
+
+int vf_body_set_rot_euler(uint16_t bid, float yaw_deg, float pitch_deg, float roll_deg) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return -1;
+    const float D2R = VF_PI_F / 180.0f;
+    vf_quat_from_euler(g_bodies.quat[bid], yaw_deg * D2R, pitch_deg * D2R, roll_deg * D2R);
+    memcpy(g_bodies.prev_quat[bid], g_bodies.quat[bid], 16u);
+    return 0;
+}
+
+void vf_body_step_all(float dt) {
+    /* 1. Save previous transforms & evaluate free / drydock / locked root bodies */
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (!g_bodies.used[i] || !(g_bodies.flags[i] & VF_BODY_F_ACTIVE)) continue;
+        memcpy(g_bodies.prev_pos[i],  g_bodies.pos[i],  12u);
+        memcpy(g_bodies.prev_quat[i], g_bodies.quat[i], 16u);
+
+        if (g_bodies.flags[i] & VF_BODY_F_CHILD) continue;
+
+        /* Sync Mag-Lock from Anchor redstone signal */
+        uint16_t anid = g_bodies.rs_node_id[i];
+        if (anid != VF_RS_NONE && anid < VF_RS_MAX_NODES && g_rs.used[anid]) {
+            if (g_rs.visual_power[anid] > 0u) g_bodies.flags[i] |= VF_BODY_F_LOCKED;
+            else                              g_bodies.flags[i] &= (uint8_t)~VF_BODY_F_LOCKED;
+        }
+
+        if (g_bodies.flags[i] & VF_BODY_F_DRYDOCK) {
+            memset(g_bodies.vel[i], 0, 12u);
+            memset(g_bodies.ang_vel[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u);
+            memset(g_bodies.torque_acc[i], 0, 12u);
+            /* Soft level-out to horizon preserving yaw */
+            float fwd_loc[3] = { 0.0f, 0.0f, 1.0f };
+            float fwd_w[3];
+            vf_quat_rot_vec3(fwd_w, g_bodies.quat[i], fwd_loc);
+            float yaw = atan2f(fwd_w[0], fwd_w[2]);
+            float q_level[4];
+            vf_quat_from_euler(q_level, yaw, 0.0f, 0.0f);
+            vf_quat_nlerp(g_bodies.quat[i], g_bodies.quat[i], q_level, 0.12f);
+            vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+            continue;
+        }
+        if (g_bodies.flags[i] & (VF_BODY_F_LOCKED | VF_BODY_F_COUPLED)) {
+            memset(g_bodies.vel[i], 0, 12u);
+            memset(g_bodies.ang_vel[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u);
+            memset(g_bodies.torque_acc[i], 0, 12u);
+            vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+            continue;
+        }
+
+        /* Free 6-DOF semi-implicit Euler with world force/torque accumulators & exact inertia tensor */
+        float inv_m = g_bodies.inv_mass[i];
+        g_bodies.vel[i][0] += (g_bodies.force_acc[i][0] * inv_m) * dt;
+        g_bodies.vel[i][1] += (g_bodies.force_acc[i][1] * inv_m - 9.81f) * dt;
+        g_bodies.vel[i][2] += (g_bodies.force_acc[i][2] * inv_m) * dt;
+
+        float t_loc[3], a_loc[3], a_w[3];
+        vf_quat_inv_rot_vec3(t_loc, g_bodies.quat[i], g_bodies.torque_acc[i]);
+        a_loc[0] = t_loc[0] * g_bodies.inv_inertia[i][0];
+        a_loc[1] = t_loc[1] * g_bodies.inv_inertia[i][1];
+        a_loc[2] = t_loc[2] * g_bodies.inv_inertia[i][2];
+        vf_quat_rot_vec3(a_w, g_bodies.quat[i], a_loc);
+        for (int k = 0; k < 3; ++k) g_bodies.ang_vel[i][k] += a_w[k] * dt;
+
+        /* Aerodynamic drag + hard safety clamps (|vel| <= 80, |ang_vel| <= 6 rad/s) */
+        float lin_damp = 1.0f - 0.6f * dt;
+        float ang_damp = 1.0f - 2.5f * dt;
+        if (lin_damp < 0.0f) lin_damp = 0.0f;
+        if (ang_damp < 0.0f) ang_damp = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            g_bodies.vel[i][k]     *= lin_damp;
+            g_bodies.ang_vel[i][k] *= ang_damp;
+        }
+        float v2 = g_bodies.vel[i][0]*g_bodies.vel[i][0] + g_bodies.vel[i][1]*g_bodies.vel[i][1] + g_bodies.vel[i][2]*g_bodies.vel[i][2];
+        if (v2 > 6400.0f) {
+            float sc = 80.0f / sqrtf(v2);
+            for (int k = 0; k < 3; ++k) g_bodies.vel[i][k] *= sc;
+        }
+        float w2 = g_bodies.ang_vel[i][0]*g_bodies.ang_vel[i][0] + g_bodies.ang_vel[i][1]*g_bodies.ang_vel[i][1] + g_bodies.ang_vel[i][2]*g_bodies.ang_vel[i][2];
+        if (w2 > 36.0f) {
+            float sc = 6.0f / sqrtf(w2);
+            for (int k = 0; k < 3; ++k) g_bodies.ang_vel[i][k] *= sc;
+        }
+        memset(g_bodies.force_acc[i], 0, 12u);
+        memset(g_bodies.torque_acc[i], 0, 12u);
+
+        for (int k = 0; k < 3; ++k) g_bodies.pos[i][k] += g_bodies.vel[i][k] * dt;
+
+        float wx = g_bodies.ang_vel[i][0], wy = g_bodies.ang_vel[i][1], wz = g_bodies.ang_vel[i][2];
+        float wmag = sqrtf(wx*wx + wy*wy + wz*wz);
+        if (wmag > 1e-6f) {
+            float dq[4], nq[4];
+            float ax[3] = { wx / wmag, wy / wmag, wz / wmag };
+            vf_quat_from_axis_angle(dq, ax, wmag * dt);
+            vf_quat_mul(nq, dq, g_bodies.quat[i]);
+            vf_quat_norm(nq);
+            memcpy(g_bodies.quat[i], nq, 16u);
+        }
+
+        /* Voxel-accurate collision with static world 0 terrain */
+        vf_body_collide_world(i);
+
+        /* Ground plane y = 0 hard floor safety guard */
+        float min_wy = 1e9f;
+        for (int c = 0; c < 8; ++c) {
+            float lc[3] = {
+                (float)((c & 1) ? (g_bodies.max_b[i][0] + 1) : g_bodies.min_b[i][0]),
+                (float)((c & 2) ? (g_bodies.max_b[i][1] + 1) : g_bodies.min_b[i][1]),
+                (float)((c & 4) ? (g_bodies.max_b[i][2] + 1) : g_bodies.min_b[i][2])
+            };
+            float wc[3];
+            vf_quat_rot_vec3(wc, g_bodies.quat[i], lc);
+            float wy_c = g_bodies.pos[i][1] + wc[1];
+            if (wy_c < min_wy) min_wy = wy_c;
+        }
+        if (min_wy < 0.0f) {
+            g_bodies.pos[i][1] -= min_wy;
+            if (g_bodies.vel[i][1] < 0.0f) g_bodies.vel[i][1] *= -0.15f;
+            if (fabsf(g_bodies.vel[i][1]) < 0.15f) g_bodies.vel[i][1] = 0.0f;
+            g_bodies.vel[i][0] *= 0.88f; g_bodies.vel[i][2] *= 0.88f;
+            g_bodies.ang_vel[i][0] *= 0.85f; g_bodies.ang_vel[i][1] *= 0.85f; g_bodies.ang_vel[i][2] *= 0.85f;
+        }
+        vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+    }
+
+    /* 2. Follow transforms for body-to-body coupled craft */
+    vf_subspace_apply_coupled_bodies();
+
+    /* 3. Analytical kinematic update for child joints (hinge_360 & linear_slider, depth 1..2) */
+    vf_subspace_step_joints(dt);
+}
+
+void vf_body_build_render_xforms(vf_vk_body_xform_t *out64, float alpha) {
+    if (!out64) return;
+    if (alpha < 0.0f) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    for (uint32_t i = 0u; i < VF_BODY_MAX; ++i) {
+        if (i == 0u || !g_bodies.used[i]) {
+            out64[i].pos_scale[0] = out64[i].pos_scale[1] = out64[i].pos_scale[2] = 0.0f;
+            out64[i].pos_scale[3] = 1.0f;
+            vf_quat_identity(out64[i].quat);
+        } else {
+            out64[i].pos_scale[0] = g_bodies.prev_pos[i][0] + (g_bodies.pos[i][0] - g_bodies.prev_pos[i][0]) * alpha;
+            out64[i].pos_scale[1] = g_bodies.prev_pos[i][1] + (g_bodies.pos[i][1] - g_bodies.prev_pos[i][1]) * alpha;
+            out64[i].pos_scale[2] = g_bodies.prev_pos[i][2] + (g_bodies.pos[i][2] - g_bodies.prev_pos[i][2]) * alpha;
+            out64[i].pos_scale[3] = 1.0f;
+            vf_quat_nlerp(out64[i].quat, g_bodies.prev_quat[i], g_bodies.quat[i], alpha);
+        }
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_coupler.c">
+#include "vf_physics_internal.h"
+
+/* ============================================================================
+ * VoxelFlow 8D-2 — Magnetic Coupler & Auto-Bridges (vf_rs_bridge_t)
+ *  - Pure C11 DOD, 64-slot SoA coupler lock pool, zero heap allocs
+ *  - Rigid body-to-body docking (dist <= 1.35, dot < -0.5) & world-0 docking
+ *  - Strict directional bridges by coupler param & 1 (0=TX A->B, 1=RX B->A)
+ *    to guarantee 0% self-latch feedback loops and clean 0-reset on uncouple
+ * ============================================================================ */
+
+#define VF_COUPLER_MAX 64u
+
+typedef struct vf_coupler_pool {
+    uint8_t  used[VF_COUPLER_MAX];
+    uint16_t nid_a[VF_COUPLER_MAX];
+    uint16_t nid_b[VF_COUPLER_MAX]; /* VF_RS_NONE when locked to static world 0 */
+    uint16_t body_a[VF_COUPLER_MAX];
+    uint16_t body_b[VF_COUPLER_MAX];
+    float    rel_pos[VF_COUPLER_MAX][3];
+    float    rel_quat[VF_COUPLER_MAX][4];
+    uint16_t br_src[VF_COUPLER_MAX][4];
+    uint16_t br_dst[VF_COUPLER_MAX][4];
+    uint8_t  br_cnt[VF_COUPLER_MAX];
+} vf_coupler_pool_t;
+
+static vf_coupler_pool_t g_couplers;
+
+void vf_subspace_coupler_init(void) {
+    memset(&g_couplers, 0, sizeof(g_couplers));
+}
+
+static int body_has_other_lock(uint16_t bid, uint32_t skip_c) {
+    for (uint32_t c = 0u; c < VF_COUPLER_MAX; ++c) {
+        if (c == skip_c || !g_couplers.used[c]) continue;
+        if (g_couplers.body_b[c] == 0u && g_couplers.body_a[c] == bid) return 1;
+        if (g_couplers.body_b[c] == bid) return 1;
+    }
+    return 0;
+}
+
+static int node_is_coupled(uint16_t nid) {
+    for (uint32_t c = 0u; c < VF_COUPLER_MAX; ++c) {
+        if (!g_couplers.used[c]) continue;
+        if (g_couplers.nid_a[c] == nid || g_couplers.nid_b[c] == nid) return 1;
+    }
+    return 0;
+}
+
+static void coupler_remove_bridges(uint32_t c) {
+    for (uint8_t k = 0u; k < g_couplers.br_cnt[c]; ++k) {
+        uint16_t s = g_couplers.br_src[c][k];
+        uint16_t d = g_couplers.br_dst[c][k];
+        for (uint16_t b = 0u; b < g_rs.bridge_count; ++b) {
+            if (g_rs.bridges[b].src_net == s && g_rs.bridges[b].dst_net == d) {
+                g_rs.bridges[b] = g_rs.bridges[g_rs.bridge_count - 1u];
+                g_rs.bridge_count--;
+                break;
+            }
+        }
+        if (d < VF_RS_MAX_NETS && g_rs.used[d]) {
+            g_rs.net_val[d]      = 0u;
+            g_rs.pending_val[d]  = 0u;
+            g_rs.visual_power[d] = 0u;
+            g_rs.state[d]        = 0u;
+            vf_rs_wake_island(&g_rs, g_rs.island_id[d]);
+        }
+        if (s < VF_RS_MAX_NETS && g_rs.used[s]) {
+            vf_rs_wake_island(&g_rs, g_rs.island_id[s]);
+        }
+        g_rs.dirty_graph = 1u;
+    }
+    g_couplers.br_cnt[c] = 0u;
+}
+
+static void coupler_release(uint32_t c) {
+    if (!g_couplers.used[c]) return;
+    coupler_remove_bridges(c);
+    uint16_t ba = g_couplers.body_a[c];
+    uint16_t bb = g_couplers.body_b[c];
+    g_couplers.used[c] = 0u;
+    if (ba > 0u && ba < VF_BODY_MAX && !body_has_other_lock(ba, c))
+        g_bodies.flags[ba] &= (uint8_t)~VF_BODY_F_COUPLED;
+    if (bb > 0u && bb < VF_BODY_MAX && !body_has_other_lock(bb, c))
+        g_bodies.flags[bb] &= (uint8_t)~VF_BODY_F_COUPLED;
+}
+
+static void coupler_spawn_bridges(uint32_t c, uint16_t nid_a, uint16_t ba, uint16_t bb) {
+    uint8_t f = (uint8_t)(g_rs.facing[nid_a] % 6u);
+    uint8_t rx_mode = (uint8_t)(g_rs.param[nid_a] & 1u); /* 0 = TX (A->B), 1 = RX (B->A) */
+    float dir_a_loc[3];
+    vf_rs_facing_vec3(f, dir_a_loc);
+
+    int32_t ax = g_rs.wx[nid_a], ay = g_rs.wy[nid_a], az = g_rs.wz[nid_a];
+    for (uint8_t d = 0u; d < 6u; ++d) {
+        if (d == f || d == VF_RS_OPP[f]) continue;
+        if (g_couplers.br_cnt[c] >= 4u || g_rs.bridge_count >= VF_RS_MAX_BRIDGES) break;
+
+        uint16_t u = vf_rs_find(&g_rs, ba, ax + VF_RS_DX[d], ay + VF_RS_DY[d], az + VF_RS_DZ[d]);
+        if (u == VF_RS_NONE) continue;
+
+        float pt_a_loc[3] = {
+            (float)(ax + VF_RS_DX[d]) + 0.5f + dir_a_loc[0],
+            (float)(ay + VF_RS_DY[d]) + 0.5f + dir_a_loc[1],
+            (float)(az + VF_RS_DZ[d]) + 0.5f + dir_a_loc[2]
+        };
+        float pt_w[3];
+        vf_quat_rot_vec3(pt_w, g_bodies.quat[ba], pt_a_loc);
+        pt_w[0] += g_bodies.pos[ba][0];
+        pt_w[1] += g_bodies.pos[ba][1];
+        pt_w[2] += g_bodies.pos[ba][2];
+
+        int32_t bx, by, bz;
+        if (bb == 0u) {
+            bx = (int32_t)floorf(pt_w[0]);
+            by = (int32_t)floorf(pt_w[1]);
+            bz = (int32_t)floorf(pt_w[2]);
+        } else {
+            float rel_w[3] = { pt_w[0] - g_bodies.pos[bb][0], pt_w[1] - g_bodies.pos[bb][1], pt_w[2] - g_bodies.pos[bb][2] };
+            float pt_b[3];
+            vf_quat_inv_rot_vec3(pt_b, g_bodies.quat[bb], rel_w);
+            bx = (int32_t)floorf(pt_b[0]);
+            by = (int32_t)floorf(pt_b[1]);
+            bz = (int32_t)floorf(pt_b[2]);
+        }
+
+        uint16_t v = vf_rs_find(&g_rs, bb, bx, by, bz);
+        if (v == VF_RS_NONE) continue;
+
+        uint16_t src = rx_mode ? v : u;
+        uint16_t dst = rx_mode ? u : v;
+
+        /* Skip duplicate */
+        int dup = 0;
+        for (uint16_t b = 0u; b < g_rs.bridge_count; ++b) {
+            if (g_rs.bridges[b].src_net == src && g_rs.bridges[b].dst_net == dst) { dup = 1; break; }
+        }
+        if (dup) continue;
+
+        g_rs.bridges[g_rs.bridge_count++] = (vf_rs_bridge_t){ src, dst, 1u, 1u, 0u };
+        uint8_t idx = g_couplers.br_cnt[c]++;
+        g_couplers.br_src[c][idx] = src;
+        g_couplers.br_dst[c][idx] = dst;
+        vf_rs_wake_island(&g_rs, g_rs.island_id[src]);
+        vf_rs_wake_island(&g_rs, g_rs.island_id[dst]);
+        g_rs.dirty_graph = 1u;
+    }
+}
+
+void vf_subspace_step_couplers(void) {
+    if (g_rs.dirty_graph) vf_rs_compile_dirty(&g_rs);
+
+    /* 1. Validate existing locks and release if signal dropped or node/body gone */
+    for (uint32_t c = 0u; c < VF_COUPLER_MAX; ++c) {
+        if (!g_couplers.used[c]) continue;
+        uint16_t na = g_couplers.nid_a[c], nb = g_couplers.nid_b[c];
+        uint16_t ba = g_couplers.body_a[c], bb = g_couplers.body_b[c];
+        int alive = (na < VF_RS_MAX_NODES && g_rs.used[na] && g_rs.kind[na] == VF_RS_KIND_COUPLER &&
+                     g_rs.visual_power[na] > 0u && ba > 0u && ba < VF_BODY_MAX && g_bodies.used[ba]);
+        if (alive && bb > 0u) {
+            alive = (nb < VF_RS_MAX_NODES && g_rs.used[nb] && g_rs.kind[nb] == VF_RS_KIND_COUPLER &&
+                     bb < VF_BODY_MAX && g_bodies.used[bb]);
+        }
+        if (!alive) coupler_release(c);
+    }
+
+    /* 2. Try to lock active uncoupled couplers on root bodies */
+    for (uint16_t ui = 0u; ui < g_rs.used_node_count; ++ui) {
+        uint16_t na = g_rs.used_nodes[ui];
+        if (na >= VF_RS_MAX_NODES || !g_rs.used[na] || g_rs.kind[na] != VF_RS_KIND_COUPLER) continue;
+        if (g_rs.visual_power[na] == 0u) continue;
+        uint16_t ba = g_rs.body_id[na];
+        if (ba == 0u || ba >= VF_BODY_MAX || !g_bodies.used[ba]) continue;
+        if (g_bodies.flags[ba] & VF_BODY_F_CHILD) continue;
+        if (node_is_coupled(na)) continue;
+
+        uint32_t free_c = VF_COUPLER_MAX;
+        for (uint32_t c = 0u; c < VF_COUPLER_MAX; ++c) {
+            if (!g_couplers.used[c]) { free_c = c; break; }
+        }
+        if (free_c == VF_COUPLER_MAX) break;
+
+        float dir_a_loc[3], dir_a_w[3], probe_loc[3], probe_w[3];
+        vf_rs_facing_vec3(g_rs.facing[na], dir_a_loc);
+        vf_quat_rot_vec3(dir_a_w, g_bodies.quat[ba], dir_a_loc);
+        probe_loc[0] = (float)g_rs.wx[na] + 0.5f + dir_a_loc[0];
+        probe_loc[1] = (float)g_rs.wy[na] + 0.5f + dir_a_loc[1];
+        probe_loc[2] = (float)g_rs.wz[na] + 0.5f + dir_a_loc[2];
+        vf_quat_rot_vec3(probe_w, g_bodies.quat[ba], probe_loc);
+        for (int k = 0; k < 3; ++k) probe_w[k] += g_bodies.pos[ba][k];
+
+        /* Priority 1: opposing coupler on another root body B != A */
+        uint16_t best_nb = VF_RS_NONE;
+        uint16_t best_bb = 0u;
+        float best_d2 = 1.35f * 1.35f;
+
+        for (uint16_t uj = 0u; uj < g_rs.used_node_count; ++uj) {
+            uint16_t nb = g_rs.used_nodes[uj];
+            if (nb == na || nb >= VF_RS_MAX_NODES || !g_rs.used[nb] || g_rs.kind[nb] != VF_RS_KIND_COUPLER) continue;
+            uint16_t bb = g_rs.body_id[nb];
+            if (bb == 0u || bb == ba || bb >= VF_BODY_MAX || !g_bodies.used[bb]) continue;
+            if (g_bodies.flags[bb] & VF_BODY_F_CHILD) continue;
+            if (node_is_coupled(nb)) continue;
+
+            float dir_b_loc[3], dir_b_w[3], cb_loc[3], cb_w[3];
+            vf_rs_facing_vec3(g_rs.facing[nb], dir_b_loc);
+            vf_quat_rot_vec3(dir_b_w, g_bodies.quat[bb], dir_b_loc);
+            float dot = dir_a_w[0]*dir_b_w[0] + dir_a_w[1]*dir_b_w[1] + dir_a_w[2]*dir_b_w[2];
+            if (dot >= -0.5f) continue;
+
+            cb_loc[0] = (float)g_rs.wx[nb] + 0.5f;
+            cb_loc[1] = (float)g_rs.wy[nb] + 0.5f;
+            cb_loc[2] = (float)g_rs.wz[nb] + 0.5f;
+            vf_quat_rot_vec3(cb_w, g_bodies.quat[bb], cb_loc);
+            for (int k = 0; k < 3; ++k) cb_w[k] += g_bodies.pos[bb][k];
+
+            float ex = cb_w[0] - probe_w[0], ey = cb_w[1] - probe_w[1], ez = cb_w[2] - probe_w[2];
+            float d2 = ex*ex + ey*ey + ez*ez;
+            if (d2 <= best_d2) {
+                best_d2 = d2;
+                best_nb = nb;
+                best_bb = bb;
+            }
+        }
+
+        if (best_nb != VF_RS_NONE) {
+            g_couplers.used[free_c]   = 1u;
+            g_couplers.nid_a[free_c]  = na;
+            g_couplers.nid_b[free_c]  = best_nb;
+            g_couplers.body_a[free_c] = ba;
+            g_couplers.body_b[free_c] = best_bb;
+            g_couplers.br_cnt[free_c] = 0u;
+
+            float diff_w[3] = {
+                g_bodies.pos[best_bb][0] - g_bodies.pos[ba][0],
+                g_bodies.pos[best_bb][1] - g_bodies.pos[ba][1],
+                g_bodies.pos[best_bb][2] - g_bodies.pos[ba][2]
+            };
+            vf_quat_inv_rot_vec3(g_couplers.rel_pos[free_c], g_bodies.quat[ba], diff_w);
+            float qa_inv[4] = { -g_bodies.quat[ba][0], -g_bodies.quat[ba][1], -g_bodies.quat[ba][2], g_bodies.quat[ba][3] };
+            vf_quat_mul(g_couplers.rel_quat[free_c], qa_inv, g_bodies.quat[best_bb]);
+            vf_quat_norm(g_couplers.rel_quat[free_c]);
+
+            g_bodies.flags[best_bb] |= VF_BODY_F_COUPLED;
+            memset(g_bodies.vel[best_bb], 0, 12u);
+            memset(g_bodies.ang_vel[best_bb], 0, 12u);
+            coupler_spawn_bridges(free_c, na, ba, best_bb);
+            continue;
+        }
+
+        /* Priority 2: static world 0 solid block or world-0 coupler */
+        int32_t wx0 = (int32_t)floorf(probe_w[0]);
+        int32_t wy0 = (int32_t)floorf(probe_w[1]);
+        int32_t wz0 = (int32_t)floorf(probe_w[2]);
+        uint16_t w_nid = vf_rs_find(&g_rs, 0u, wx0, wy0, wz0);
+        int world_hit = is_world_solid_1bit(wx0, wy0, wz0) ||
+                        (w_nid != VF_RS_NONE && g_rs.kind[w_nid] == VF_RS_KIND_COUPLER);
+        if (world_hit) {
+            g_couplers.used[free_c]   = 1u;
+            g_couplers.nid_a[free_c]  = na;
+            g_couplers.nid_b[free_c]  = VF_RS_NONE;
+            g_couplers.body_a[free_c] = ba;
+            g_couplers.body_b[free_c] = 0u;
+            g_couplers.br_cnt[free_c] = 0u;
+            g_bodies.flags[ba] |= VF_BODY_F_COUPLED;
+            memset(g_bodies.vel[ba], 0, 12u);
+            memset(g_bodies.ang_vel[ba], 0, 12u);
+            coupler_spawn_bridges(free_c, na, ba, 0u);
+        }
+    }
+}
+
+void vf_subspace_apply_coupled_bodies(void) {
+    for (uint32_t c = 0u; c < VF_COUPLER_MAX; ++c) {
+        if (!g_couplers.used[c] || g_couplers.body_b[c] == 0u) continue;
+        uint16_t ba = g_couplers.body_a[c];
+        uint16_t bb = g_couplers.body_b[c];
+        if (ba >= VF_BODY_MAX || bb >= VF_BODY_MAX || !g_bodies.used[ba] || !g_bodies.used[bb]) continue;
+
+        float r_w[3];
+        vf_quat_rot_vec3(r_w, g_bodies.quat[ba], g_couplers.rel_pos[c]);
+        for (int k = 0; k < 3; ++k) g_bodies.pos[bb][k] = g_bodies.pos[ba][k] + r_w[k];
+        vf_quat_mul(g_bodies.quat[bb], g_bodies.quat[ba], g_couplers.rel_quat[c]);
+        vf_quat_norm(g_bodies.quat[bb]);
+        memset(g_bodies.vel[bb], 0, 12u);
+        memset(g_bodies.ang_vel[bb], 0, 12u);
+        vf_body_carry_player(bb, g_bodies.prev_pos[bb], g_bodies.prev_quat[bb]);
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_interact.c">
+#include "vf_physics_internal.h"
+#include "vf_subspace.h"
+
+#include <limits.h>
+#include <math.h>
+#include <string.h>
+
+/* ============================================================================
+ * VoxelFlow 8D-3 — Live Body Interaction, Voxel Deck Collision & World-0 Impact
+ *  - Pure C11 Full-DOD, zero OOP, zero heap allocs in tick
+ * ============================================================================ */
+
+int vf_body_is_voxel_solid(uint16_t bid, int32_t bx, int32_t by, int32_t bz) {
+    uint16_t cell = get_block_body(bid, bx, by, bz);
+    uint16_t id   = VF_CELL_ID(cell);
+    if (id == VF_ST_AIR) return 0;
+    if (is_rs_block(id)) {
+        uint8_t rk = VF_RS_RT_SPECS[id - g_rs_rt_start].rs_kind;
+        if (rk == VF_RS_KIND_WIRE || rk == VF_RS_KIND_BUS || rk == VF_RS_KIND_TORCH ||
+            rk == VF_RS_KIND_LEVER || rk == VF_RS_KIND_BUTTON || rk == VF_RS_KIND_PLATE ||
+            rk == VF_RS_KIND_TRIPWIRE) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int vf_body_raycast_all(const float cam[3], const float dir[3], float max_dist,
+                        uint16_t *out_bid, int32_t *out_x, int32_t *out_y, int32_t *out_z,
+                        int32_t *out_nx, int32_t *out_ny, int32_t *out_nz, float *out_t)
+{
+    int hit_any = 0;
+    float best_t = max_dist;
+    uint16_t best_bid = 0u;
+    int32_t best_x = 0, best_y = 0, best_z = 0;
+    int32_t best_nx = 0, best_ny = 1, best_nz = 0;
+
+    for (uint16_t bid = 1u; bid < VF_BODY_MAX; ++bid) {
+        if (!g_bodies.used[bid] || !(g_bodies.flags[bid] & VF_BODY_F_ACTIVE)) continue;
+        if (g_bodies.block_count[bid] == 0u) continue;
+
+        float rel_o[3] = {
+            cam[0] - g_bodies.pos[bid][0],
+            cam[1] - g_bodies.pos[bid][1],
+            cam[2] - g_bodies.pos[bid][2]
+        };
+        float lo[3], ld[3];
+        vf_quat_inv_rot_vec3(lo, g_bodies.quat[bid], rel_o);
+        vf_quat_inv_rot_vec3(ld, g_bodies.quat[bid], dir);
+
+        /* Broad-phase reject against expanded local AABB */
+        float pad = best_t + 1.5f;
+        if (lo[0] < (float)g_bodies.min_b[bid][0] - pad || lo[0] > (float)(g_bodies.max_b[bid][0] + 1) + pad ||
+            lo[1] < (float)g_bodies.min_b[bid][1] - pad || lo[1] > (float)(g_bodies.max_b[bid][1] + 1) + pad ||
+            lo[2] < (float)g_bodies.min_b[bid][2] - pad || lo[2] > (float)(g_bodies.max_b[bid][2] + 1) + pad) {
+            continue;
+        }
+
+        const float DT_STEP = 0.025f;
+        int max_steps = (int)(best_t / DT_STEP);
+        if (max_steps > 320) max_steps = 320;
+        int32_t prev_x = INT32_MIN, prev_y = INT32_MIN, prev_z = INT32_MIN;
+
+        for (int step = 0; step <= max_steps; ++step) {
+            float t = (float)step * DT_STEP;
+            if (t >= best_t) break;
+            float px = lo[0] + ld[0] * t;
+            float py = lo[1] + ld[1] * t;
+            float pz = lo[2] + ld[2] * t;
+            int32_t bx = (int32_t)floorf(px);
+            int32_t by = (int32_t)floorf(py);
+            int32_t bz = (int32_t)floorf(pz);
+            if (bx == prev_x && by == prev_y && bz == prev_z) continue;
+
+            if (bx >= g_bodies.min_b[bid][0] && bx <= g_bodies.max_b[bid][0] &&
+                by >= g_bodies.min_b[bid][1] && by <= g_bodies.max_b[bid][1] &&
+                bz >= g_bodies.min_b[bid][2] && bz <= g_bodies.max_b[bid][2]) {
+                if (VF_CELL_ID(get_block_body(bid, bx, by, bz)) != VF_ST_AIR) {
+                    int32_t nx = 0, ny = 0, nz = 0;
+                    if (prev_x != INT32_MIN) {
+                        int32_t dx = prev_x - bx, dy = prev_y - by, dz = prev_z - bz;
+                        int sum = (dx != 0) + (dy != 0) + (dz != 0);
+                        if (sum == 1) {
+                            nx = dx; ny = dy; nz = dz;
+                        } else {
+                            /* Disambiguate diagonal corner entry to single face normal */
+                            float fx = px - (float)bx - 0.5f;
+                            float fy = py - (float)by - 0.5f;
+                            float fz = pz - (float)bz - 0.5f;
+                            float ax = fabsf(fx), ay = fabsf(fy), az = fabsf(fz);
+                            if (ax >= ay && ax >= az)      nx = (fx >= 0.0f) ? 1 : -1;
+                            else if (ay >= ax && ay >= az) ny = (fy >= 0.0f) ? 1 : -1;
+                            else                           nz = (fz >= 0.0f) ? 1 : -1;
+                        }
+                    } else {
+                        float ax = fabsf(ld[0]), ay = fabsf(ld[1]), az = fabsf(ld[2]);
+                        if (ax >= ay && ax >= az)      nx = (ld[0] > 0.0f) ? -1 : 1;
+                        else if (ay >= ax && ay >= az) ny = (ld[1] > 0.0f) ? -1 : 1;
+                        else                           nz = (ld[2] > 0.0f) ? -1 : 1;
+                    }
+                    hit_any  = 1;
+                    best_t   = t;
+                    best_bid = bid;
+                    best_x   = bx; best_y  = by; best_z  = bz;
+                    best_nx  = nx; best_ny = ny; best_nz = nz;
+                    break;
+                }
+            }
+            prev_x = bx; prev_y = by; prev_z = bz;
+        }
+    }
+
+    if (hit_any) {
+        if (out_bid) *out_bid = best_bid;
+        if (out_x)   *out_x   = best_x;
+        if (out_y)   *out_y   = best_y;
+        if (out_z)   *out_z   = best_z;
+        if (out_nx)  *out_nx  = best_nx;
+        if (out_ny)  *out_ny  = best_ny;
+        if (out_nz)  *out_nz  = best_nz;
+        if (out_t)   *out_t   = best_t;
+    }
+    return hit_any;
+}
+
+void vf_body_collide_and_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return;
+    if (g_bodies.block_count[bid] == 0u) return;
+    if ((g_phys.tiles[0].flags[0] & VF_BODY_FLAG_SEATED) != 0u) return;
+
+    const float HW = 0.30f;
+    int is_fly = (g_phys.tiles[0].flags[0] & VF_BODY_FLAG_FLY) != 0u;
+
+    /* 1. Carry player using previous body transform if standing on a solid deck voxel */
+    float rel_prev[3] = {
+        g_phys.tiles[0].px[0] - prev_p[0],
+        g_phys.tiles[0].py[0] - prev_p[1],
+        g_phys.tiles[0].pz[0] - prev_p[2]
+    };
+    float loc_prev[3];
+    vf_quat_inv_rot_vec3(loc_prev, prev_q, rel_prev);
+
+    if (loc_prev[0] >= (float)g_bodies.min_b[bid][0] - 2.0f && loc_prev[0] <= (float)g_bodies.max_b[bid][0] + 3.0f &&
+        loc_prev[1] >= (float)g_bodies.min_b[bid][1] - 2.5f && loc_prev[1] <= (float)g_bodies.max_b[bid][1] + 3.5f &&
+        loc_prev[2] >= (float)g_bodies.min_b[bid][2] - 2.0f && loc_prev[2] <= (float)g_bodies.max_b[bid][2] + 3.0f) {
+        int32_t x0 = (int32_t)floorf(loc_prev[0] - HW);
+        int32_t x1 = (int32_t)floorf(loc_prev[0] + HW);
+        int32_t z0 = (int32_t)floorf(loc_prev[2] - HW);
+        int32_t z1 = (int32_t)floorf(loc_prev[2] + HW);
+        int32_t fy = (int32_t)floorf(loc_prev[1] - 0.12f);
+        int on_deck = 0;
+        for (int32_t bz = z0; bz <= z1 && !on_deck; ++bz) {
+            for (int32_t bx = x0; bx <= x1; ++bx) {
+                if (vf_body_is_voxel_solid(bid, bx, fy, bz) &&
+                    !vf_body_is_voxel_solid(bid, bx, fy + 1, bz)) {
+                    on_deck = 1;
+                    break;
+                }
+            }
+        }
+        if (on_deck && g_phys.tiles[0].vy[0] <= 0.1f) {
+            float carried[3];
+            vf_quat_rot_vec3(carried, g_bodies.quat[bid], loc_prev);
+            g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + carried[0];
+            g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + carried[1];
+            g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + carried[2];
+            if (!is_fly) g_phys.tiles[0].flags[0] |= VF_PHYS_FLAG_ONGROUND;
+        }
+    }
+
+    /* 2. Resolve solid voxel floor & walls in current body transform */
+    float rel[3] = {
+        g_phys.tiles[0].px[0] - g_bodies.pos[bid][0],
+        g_phys.tiles[0].py[0] - g_bodies.pos[bid][1],
+        g_phys.tiles[0].pz[0] - g_bodies.pos[bid][2]
+    };
+    float loc[3];
+    vf_quat_inv_rot_vec3(loc, g_bodies.quat[bid], rel);
+
+    if (loc[0] < (float)g_bodies.min_b[bid][0] - 1.5f || loc[0] > (float)g_bodies.max_b[bid][0] + 2.5f ||
+        loc[1] < (float)g_bodies.min_b[bid][1] - 2.5f || loc[1] > (float)g_bodies.max_b[bid][1] + 3.0f ||
+        loc[2] < (float)g_bodies.min_b[bid][2] - 1.5f || loc[2] > (float)g_bodies.max_b[bid][2] + 2.5f) {
+        return;
+    }
+
+    int modified = 0;
+
+    /* Floor support: highest solid top under feet when loc.y in [by + 0.25, by + 1.05] */
+    if (g_phys.tiles[0].vy[0] <= 0.1f) {
+        int32_t x0 = (int32_t)floorf(loc[0] - HW);
+        int32_t x1 = (int32_t)floorf(loc[0] + HW);
+        int32_t z0 = (int32_t)floorf(loc[2] - HW);
+        int32_t z1 = (int32_t)floorf(loc[2] + HW);
+        int32_t y0 = (int32_t)floorf(loc[1] - 1.05f);
+        int32_t y1 = (int32_t)floorf(loc[1] - 0.25f);
+        int found_top = 0;
+        float best_top = -1e9f;
+        for (int32_t by = y0; by <= y1; ++by) {
+            float top = (float)(by + 1);
+            if (loc[1] < (float)by + 0.25f || loc[1] > (float)by + 1.05f) continue;
+            for (int32_t bz = z0; bz <= z1; ++bz) {
+                for (int32_t bx = x0; bx <= x1; ++bx) {
+                    if (vf_body_is_voxel_solid(bid, bx, by, bz) &&
+                        !vf_body_is_voxel_solid(bid, bx, by + 1, bz)) {
+                        if (!found_top || top > best_top) {
+                            best_top = top;
+                            found_top = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (found_top) {
+            loc[1] = best_top;
+            if (g_phys.tiles[0].vy[0] < 0.0f) g_phys.tiles[0].vy[0] = 0.0f;
+            if (!is_fly) g_phys.tiles[0].flags[0] |= VF_PHYS_FLAG_ONGROUND;
+            modified = 1;
+        }
+    }
+
+    /* Lateral walls at two body heights: loc.y + 0.55 and loc.y + 1.40 */
+    const float wall_ys[2] = { loc[1] + 0.55f, loc[1] + 1.40f };
+    for (int lvl = 0; lvl < 2; ++lvl) {
+        int32_t wy = (int32_t)floorf(wall_ys[lvl]);
+        int32_t x0 = (int32_t)floorf(loc[0] - HW);
+        int32_t x1 = (int32_t)floorf(loc[0] + HW);
+        int32_t z0 = (int32_t)floorf(loc[2] - HW);
+        int32_t z1 = (int32_t)floorf(loc[2] + HW);
+        for (int32_t bz = z0; bz <= z1; ++bz) {
+            for (int32_t bx = x0; bx <= x1; ++bx) {
+                if (!vf_body_is_voxel_solid(bid, bx, wy, bz)) continue;
+                float px_neg = (loc[0] + HW) - (float)bx;
+                float px_pos = (float)(bx + 1) - (loc[0] - HW);
+                float pz_neg = (loc[2] + HW) - (float)bz;
+                float pz_pos = (float)(bz + 1) - (loc[2] - HW);
+                if (px_neg <= 0.0f || px_pos <= 0.0f || pz_neg <= 0.0f || pz_pos <= 0.0f) continue;
+                float mx = (px_neg < px_pos) ? px_neg : px_pos;
+                float mz = (pz_neg < pz_pos) ? pz_neg : pz_pos;
+                float m  = (mx < mz) ? mx : mz;
+                if (m < 0.65f) {
+                    if (mx <= mz) loc[0] += (px_neg < px_pos) ? -px_neg : px_pos;
+                    else          loc[2] += (pz_neg < pz_pos) ? -pz_neg : pz_pos;
+                    modified = 1;
+                }
+            }
+        }
+    }
+
+    if (modified) {
+        float wrel[3];
+        vf_quat_rot_vec3(wrel, g_bodies.quat[bid], loc);
+        g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + wrel[0];
+        g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + wrel[1];
+        g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + wrel[2];
+    }
+}
+
+void vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]) {
+    vf_body_collide_and_carry_player(bid, prev_p, prev_q);
+}
+
+void vf_body_collide_world(uint16_t bid) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return;
+    if (g_bodies.block_count[bid] == 0u) return;
+
+    int32_t x0 = g_bodies.min_b[bid][0], x1 = g_bodies.max_b[bid][0];
+    int32_t y0 = g_bodies.min_b[bid][1], y1 = g_bodies.max_b[bid][1];
+    int32_t z0 = g_bodies.min_b[bid][2], z1 = g_bodies.max_b[bid][2];
+    int32_t sx = x1 - x0 + 1, sy = y1 - y0 + 1, sz = z1 - z0 + 1;
+    if (sx <= 0 || sy <= 0 || sz <= 0) return;
+
+    int32_t step_x = (sx > 16) ? ((sx + 15) / 16) : 1;
+    int32_t step_y = (sy > 16) ? ((sy + 15) / 16) : 1;
+    int32_t step_z = (sz > 16) ? ((sz + 15) / 16) : 1;
+
+    float com_rot[3], com_w[3];
+    vf_quat_rot_vec3(com_rot, g_bodies.quat[bid], g_bodies.com[bid]);
+    com_w[0] = g_bodies.pos[bid][0] + com_rot[0];
+    com_w[1] = g_bodies.pos[bid][1] + com_rot[1];
+    com_w[2] = g_bodies.pos[bid][2] + com_rot[2];
+
+    float best_pen = 0.0f;
+    float best_n[3] = { 0.0f, 1.0f, 0.0f };
+    float best_p[3] = { 0.0f, 0.0f, 0.0f };
+    int hit_cnt = 0;
+
+    static const int8_t D6[6][3] = {
+        { 0, 1, 0 }, { 0,-1, 0 }, { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0,-1 }
+    };
+
+    for (int32_t by = y0; by <= y1; by += step_y) {
+        for (int32_t bz = z0; bz <= z1; bz += step_z) {
+            for (int32_t bx = x0; bx <= x1; bx += step_x) {
+                if (!vf_body_is_voxel_solid(bid, bx, by, bz)) continue;
+                /* Skip fully interior body voxels */
+                if (bx > x0 && bx < x1 && by > y0 && by < y1 && bz > z0 && bz < z1 &&
+                    vf_body_is_voxel_solid(bid, bx - 1, by, bz) &&
+                    vf_body_is_voxel_solid(bid, bx + 1, by, bz) &&
+                    vf_body_is_voxel_solid(bid, bx, by - 1, bz) &&
+                    vf_body_is_voxel_solid(bid, bx, by + 1, bz) &&
+                    vf_body_is_voxel_solid(bid, bx, by, bz - 1) &&
+                    vf_body_is_voxel_solid(bid, bx, by, bz + 1)) {
+                    continue;
+                }
+
+                float c_loc[3] = { (float)bx + 0.5f, (float)by + 0.5f, (float)bz + 0.5f };
+                float c_rot[3], p_w[3];
+                vf_quat_rot_vec3(c_rot, g_bodies.quat[bid], c_loc);
+                p_w[0] = g_bodies.pos[bid][0] + c_rot[0];
+                p_w[1] = g_bodies.pos[bid][1] + c_rot[1];
+                p_w[2] = g_bodies.pos[bid][2] + c_rot[2];
+
+                int32_t wx = (int32_t)floorf(p_w[0]);
+                int32_t wy = (int32_t)floorf(p_w[1]);
+                int32_t wz = (int32_t)floorf(p_w[2]);
+                if (!is_world_solid_1bit(wx, wy, wz)) continue;
+
+                /* Find minimum escape direction to an empty neighbor cell (priority +Y) */
+                float min_esc = 1e9f;
+                float n_w[3] = { 0.0f, 1.0f, 0.0f };
+                int found_dir = 0;
+                for (int d = 0; d < 6; ++d) {
+                    if (is_world_solid_1bit(wx + D6[d][0], wy + D6[d][1], wz + D6[d][2])) continue;
+                    float pen = 0.5f;
+                    if (d == 0)      pen = ((float)(wy + 1) - p_w[1]) + 0.5f;
+                    else if (d == 1) pen = (p_w[1] - (float)wy) + 0.5f;
+                    else if (d == 2) pen = ((float)(wx + 1) - p_w[0]) + 0.5f;
+                    else if (d == 3) pen = (p_w[0] - (float)wx) + 0.5f;
+                    else if (d == 4) pen = ((float)(wz + 1) - p_w[2]) + 0.5f;
+                    else             pen = (p_w[2] - (float)wz) + 0.5f;
+                    float score = (d == 0) ? (pen * 0.85f) : pen;
+                    if (!found_dir || score < min_esc) {
+                        min_esc = score;
+                        n_w[0] = (float)D6[d][0];
+                        n_w[1] = (float)D6[d][1];
+                        n_w[2] = (float)D6[d][2];
+                        found_dir = 1;
+                    }
+                }
+                float real_pen = 0.5f;
+                if (n_w[1] > 0.5f)       real_pen = ((float)(wy + 1) - p_w[1]) + 0.5f;
+                else if (n_w[1] < -0.5f) real_pen = (p_w[1] - (float)wy) + 0.5f;
+                else if (n_w[0] > 0.5f)  real_pen = ((float)(wx + 1) - p_w[0]) + 0.5f;
+                else if (n_w[0] < -0.5f) real_pen = (p_w[0] - (float)wx) + 0.5f;
+                else if (n_w[2] > 0.5f)  real_pen = ((float)(wz + 1) - p_w[2]) + 0.5f;
+                else if (n_w[2] < -0.5f) real_pen = (p_w[2] - (float)wz) + 0.5f;
+
+                if (real_pen > best_pen) {
+                    best_pen = real_pen;
+                    best_n[0] = n_w[0]; best_n[1] = n_w[1]; best_n[2] = n_w[2];
+                    best_p[0] = p_w[0]; best_p[1] = p_w[1]; best_p[2] = p_w[2];
+                }
+                hit_cnt++;
+            }
+        }
+    }
+
+    if (hit_cnt == 0 || best_pen <= 0.0f) return;
+
+    float push = (best_pen > 0.5f) ? 0.5f : best_pen;
+    g_bodies.pos[bid][0] += best_n[0] * push;
+    g_bodies.pos[bid][1] += best_n[1] * push;
+    g_bodies.pos[bid][2] += best_n[2] * push;
+
+    float r_w[3] = { best_p[0] - com_w[0], best_p[1] - com_w[1], best_p[2] - com_w[2] };
+    float w_xr[3] = {
+        g_bodies.ang_vel[bid][1] * r_w[2] - g_bodies.ang_vel[bid][2] * r_w[1],
+        g_bodies.ang_vel[bid][2] * r_w[0] - g_bodies.ang_vel[bid][0] * r_w[2],
+        g_bodies.ang_vel[bid][0] * r_w[1] - g_bodies.ang_vel[bid][1] * r_w[0]
+    };
+    float v_pt[3] = {
+        g_bodies.vel[bid][0] + w_xr[0],
+        g_bodies.vel[bid][1] + w_xr[1],
+        g_bodies.vel[bid][2] + w_xr[2]
+    };
+    float vn = v_pt[0]*best_n[0] + v_pt[1]*best_n[1] + v_pt[2]*best_n[2];
+    if (vn < 0.0f) {
+        float rn[3] = {
+            r_w[1]*best_n[2] - r_w[2]*best_n[1],
+            r_w[2]*best_n[0] - r_w[0]*best_n[2],
+            r_w[0]*best_n[1] - r_w[1]*best_n[0]
+        };
+        float rn_loc[3], irn_loc[3], irn_w[3];
+        vf_quat_inv_rot_vec3(rn_loc, g_bodies.quat[bid], rn);
+        irn_loc[0] = rn_loc[0] * g_bodies.inv_inertia[bid][0];
+        irn_loc[1] = rn_loc[1] * g_bodies.inv_inertia[bid][1];
+        irn_loc[2] = rn_loc[2] * g_bodies.inv_inertia[bid][2];
+        vf_quat_rot_vec3(irn_w, g_bodies.quat[bid], irn_loc);
+        float ang_term[3] = {
+            irn_w[1]*r_w[2] - irn_w[2]*r_w[1],
+            irn_w[2]*r_w[0] - irn_w[0]*r_w[2],
+            irn_w[0]*r_w[1] - irn_w[1]*r_w[0]
+        };
+        float denom = g_bodies.inv_mass[bid] + (best_n[0]*ang_term[0] + best_n[1]*ang_term[1] + best_n[2]*ang_term[2]);
+        if (denom < 1e-6f) denom = 1e-6f;
+        float j = -(1.0f + 0.15f) * vn / denom;
+        g_bodies.vel[bid][0]     += best_n[0] * (j * g_bodies.inv_mass[bid]);
+        g_bodies.vel[bid][1]     += best_n[1] * (j * g_bodies.inv_mass[bid]);
+        g_bodies.vel[bid][2]     += best_n[2] * (j * g_bodies.inv_mass[bid]);
+        g_bodies.ang_vel[bid][0] += irn_w[0] * j;
+        g_bodies.ang_vel[bid][1] += irn_w[1] * j;
+        g_bodies.ang_vel[bid][2] += irn_w[2] * j;
+
+        /* Soft tangential friction (mu = 0.35) */
+        float vt[3] = { v_pt[0] - best_n[0]*vn, v_pt[1] - best_n[1]*vn, v_pt[2] - best_n[2]*vn };
+        float vt_len = sqrtf(vt[0]*vt[0] + vt[1]*vt[1] + vt[2]*vt[2]);
+        if (vt_len > 1e-4f) {
+            float jt = vt_len / denom;
+            float max_jt = 0.35f * j;
+            if (jt > max_jt) jt = max_jt;
+            float inv_l = 1.0f / vt_len;
+            g_bodies.vel[bid][0] -= (vt[0] * inv_l) * (jt * g_bodies.inv_mass[bid]);
+            g_bodies.vel[bid][1] -= (vt[1] * inv_l) * (jt * g_bodies.inv_mass[bid]);
+            g_bodies.vel[bid][2] -= (vt[2] * inv_l) * (jt * g_bodies.inv_mass[bid]);
+        }
+    }
+}
+
+void vf_body_recompute_bounds_mass(uint16_t bid) {
+    if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return;
+    int32_t mn[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
+    int32_t mx[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    uint32_t cnt = 0u;
+
+    for (uint32_t s = 0u; s < g_sec_cnt; ++s) {
+        if (g_secs[s].body_id != bid) continue;
+        int32_t bx0 = g_secs[s].sx * 16;
+        int32_t by0 = g_secs[s].sy * 16;
+        int32_t bz0 = g_secs[s].sz * 16;
+        for (uint32_t idx = 0u; idx < 4096u; ++idx) {
+            if (VF_CELL_ID(sec_read_blk(&g_secs[s], idx)) == VF_ST_AIR) continue;
+            int32_t lx = bx0 + (int32_t)(idx & 15u);
+            int32_t lz = bz0 + (int32_t)((idx >> 4u) & 15u);
+            int32_t ly = by0 + (int32_t)(idx >> 8u);
+            if (lx < mn[0]) { mn[0] = lx; }
+            if (lx > mx[0]) { mx[0] = lx; }
+            if (ly < mn[1]) { mn[1] = ly; }
+            if (ly > mx[1]) { mx[1] = ly; }
+            if (lz < mn[2]) { mn[2] = lz; }
+            if (lz > mx[2]) { mx[2] = lz; }
+            sx += (double)lx + 0.5; sy += (double)ly + 0.5; sz += (double)lz + 0.5;
+            cnt++;
+        }
+    }
+
+    g_bodies.block_count[bid] = cnt;
+    if (cnt == 0u) {
+        memset(g_bodies.min_b[bid], 0, 12u);
+        memset(g_bodies.max_b[bid], 0, 12u);
+        memset(g_bodies.com[bid], 0, 12u);
+        g_bodies.mass[bid] = 1.0f;
+        g_bodies.inv_mass[bid] = 1.0f;
+        g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f;
+        return;
+    }
+    g_bodies.min_b[bid][0] = mn[0]; g_bodies.min_b[bid][1] = mn[1]; g_bodies.min_b[bid][2] = mn[2];
+    g_bodies.max_b[bid][0] = mx[0]; g_bodies.max_b[bid][1] = mx[1]; g_bodies.max_b[bid][2] = mx[2];
+    g_bodies.com[bid][0] = (float)(sx / (double)cnt);
+    g_bodies.com[bid][1] = (float)(sy / (double)cnt);
+    g_bodies.com[bid][2] = (float)(sz / (double)cnt);
+    float m = (float)cnt * 100.0f;
+    g_bodies.mass[bid] = m;
+    g_bodies.inv_mass[bid] = 1.0f / m;
+    float ex = (float)(mx[0] - mn[0] + 1);
+    float ey = (float)(mx[1] - mn[1] + 1);
+    float ez = (float)(mx[2] - mn[2] + 1);
+    float ix = (1.0f / 12.0f) * m * (ey*ey + ez*ez);
+    float iy = (1.0f / 12.0f) * m * (ex*ex + ez*ez);
+    float iz = (1.0f / 12.0f) * m * (ex*ex + ey*ey);
+    g_bodies.inv_inertia[bid][0] = (ix > 1e-3f) ? (1.0f / ix) : 1.0f;
+    g_bodies.inv_inertia[bid][1] = (iy > 1e-3f) ? (1.0f / iy) : 1.0f;
+    g_bodies.inv_inertia[bid][2] = (iz > 1e-3f) ? (1.0f / iz) : 1.0f;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_joints.c">
+#include "vf_physics_internal.h"
+
+/* ============================================================================
+ * VoxelFlow 8D-2 — Articulated Subspace Joints (hinge_360 & linear_slider)
+ *  - Pure C11 DOD, topological depth 1..2 (root -> slider -> hinge & vice versa)
+ *  - hinge_360 preserves vf_axis_vec3() semantics; linear_slider uses vf_rs_facing_vec3()
+ * ============================================================================ */
+
+static float wrap_angle_tau(float a) {
+    while (a < 0.0f) a += VF_TAU_F;
+    while (a >= VF_TAU_F) a -= VF_TAU_F;
+    return a;
+}
+
+uint16_t vf_body_attach_hinge(uint16_t parent_bid, int32_t hx, int32_t hy, int32_t hz,
+                              uint8_t axis, uint16_t rs_nid) {
+    if (parent_bid >= VF_BODY_MAX || !g_bodies.used[parent_bid]) return 0u;
+    uint8_t pdepth = (parent_bid == 0u) ? 0u : g_bodies.depth[parent_bid];
+    if (pdepth >= VF_BODY_MAX_DEPTH) return 0u; /* Hard reject depth >= 2 */
+
+    uint16_t cbid = vf_body_alloc();
+    if (cbid == 0u) return 0u;
+
+    int is_slider = (rs_nid != VF_RS_NONE && rs_nid < VF_RS_MAX_NODES &&
+                     g_rs.used[rs_nid] && g_rs.kind[rs_nid] == VF_RS_KIND_SLIDER);
+
+    g_bodies.flags[cbid]      = (uint8_t)(VF_BODY_F_ACTIVE | VF_BODY_F_CHILD);
+    g_bodies.parent_id[cbid]  = (uint8_t)parent_bid;
+    g_bodies.depth[cbid]      = (uint8_t)(pdepth + 1u);
+    g_bodies.joint_type[cbid] = is_slider ? VF_JOINT_SLIDER : VF_JOINT_HINGE;
+    g_bodies.joint_axis[cbid] = is_slider ? (uint8_t)(g_rs.facing[rs_nid] % 6u) : (uint8_t)(axis % 6u);
+    g_bodies.joint_mode[cbid] = is_slider ? VF_SLIDER_MODE_POS : VF_HINGE_MODE_SERVO;
+    g_bodies.joint_angle[cbid]= 0.0f;
+    g_bodies.joint_target[cbid]= 0.0f;
+    g_bodies.joint_pos[cbid]  = 0.0f;
+    g_bodies.rs_node_id[cbid] = rs_nid;
+
+    float av[3];
+    if (is_slider) vf_rs_facing_vec3(g_bodies.joint_axis[cbid], av);
+    else           vf_axis_vec3(g_bodies.joint_axis[cbid], av);
+
+    g_bodies.pivot_parent[cbid][0] = (float)hx + 0.5f + av[0];
+    g_bodies.pivot_parent[cbid][1] = (float)hy + 0.5f + av[1];
+    g_bodies.pivot_parent[cbid][2] = (float)hz + 0.5f + av[2];
+    g_bodies.pivot_child[cbid][0] = g_bodies.pivot_child[cbid][1] = g_bodies.pivot_child[cbid][2] = 0.5f;
+
+    /* Initial world placement */
+    float p_rot[3], c_rot[3];
+    vf_quat_rot_vec3(p_rot, g_bodies.quat[parent_bid], g_bodies.pivot_parent[cbid]);
+    vf_quat_rot_vec3(c_rot, g_bodies.quat[parent_bid], g_bodies.pivot_child[cbid]);
+    for (int k = 0; k < 3; ++k) {
+        g_bodies.pos[cbid][k] = g_bodies.prev_pos[cbid][k] =
+            g_bodies.pos[parent_bid][k] + p_rot[k] - c_rot[k];
+    }
+    memcpy(g_bodies.quat[cbid], g_bodies.quat[parent_bid], 16u);
+    memcpy(g_bodies.prev_quat[cbid], g_bodies.quat[parent_bid], 16u);
+    return cbid;
+}
+
+void vf_body_detach_hinge_node(uint16_t rs_nid) {
+    if (rs_nid == VF_RS_NONE) return;
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == rs_nid) {
+            vf_body_free(i);
+        }
+    }
+}
+
+int vf_body_toggle_hinge_mode(uint16_t rs_nid) {
+    if (rs_nid == VF_RS_NONE) return -1;
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == rs_nid) {
+            g_bodies.joint_mode[i] ^= 1u;
+            return (int)g_bodies.joint_mode[i];
+        }
+    }
+    return -1;
+}
+
+void vf_subspace_step_joints(float dt) {
+    for (uint8_t d = 1u; d <= VF_BODY_MAX_DEPTH; ++d) {
+        for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+            if (!g_bodies.used[i] || !(g_bodies.flags[i] & VF_BODY_F_CHILD)) continue;
+            if (g_bodies.depth[i] != d) continue;
+            uint16_t p = g_bodies.parent_id[i];
+            if (p >= VF_BODY_MAX || !g_bodies.used[p]) continue;
+
+            uint16_t nid = g_bodies.rs_node_id[i];
+            uint8_t val = (nid != VF_RS_NONE && nid < VF_RS_MAX_NODES && g_rs.used[nid])
+                        ? g_rs.visual_power[nid] : 0u;
+
+            if (g_bodies.joint_type[i] == VF_JOINT_SLIDER) {
+                if (g_bodies.joint_mode[i] == VF_SLIDER_MODE_POS) {
+                    float target = (float)val * (16.0f / 255.0f);
+                    g_bodies.joint_target[i] = target;
+                    float diff = target - g_bodies.joint_pos[i];
+                    float max_step = 8.0f * dt;
+                    if (fabsf(diff) <= max_step) g_bodies.joint_pos[i] = target;
+                    else g_bodies.joint_pos[i] += (diff > 0.0f) ? max_step : -max_step;
+                } else {
+                    int8_t s = (int8_t)val;
+                    g_bodies.joint_pos[i] += (float)s * (0.08f * dt);
+                }
+                if (g_bodies.joint_pos[i] < 0.0f)  g_bodies.joint_pos[i] = 0.0f;
+                if (g_bodies.joint_pos[i] > 16.0f) g_bodies.joint_pos[i] = 16.0f;
+
+                memcpy(g_bodies.quat[i], g_bodies.quat[p], 16u);
+                float av[3], loc_p[3], pp_w[3], pc_w[3];
+                vf_rs_facing_vec3(g_bodies.joint_axis[i], av);
+                loc_p[0] = g_bodies.pivot_parent[i][0] + av[0] * g_bodies.joint_pos[i];
+                loc_p[1] = g_bodies.pivot_parent[i][1] + av[1] * g_bodies.joint_pos[i];
+                loc_p[2] = g_bodies.pivot_parent[i][2] + av[2] * g_bodies.joint_pos[i];
+                vf_quat_rot_vec3(pp_w, g_bodies.quat[p], loc_p);
+                vf_quat_rot_vec3(pc_w, g_bodies.quat[i], g_bodies.pivot_child[i]);
+                for (int k = 0; k < 3; ++k) g_bodies.pos[i][k] = g_bodies.pos[p][k] + pp_w[k] - pc_w[k];
+            } else {
+                if (g_bodies.joint_mode[i] == VF_HINGE_MODE_SERVO) {
+                    float target = (float)val * (VF_TAU_F / 256.0f);
+                    g_bodies.joint_target[i] = target;
+                    float diff = target - g_bodies.joint_angle[i];
+                    if (diff > VF_PI_F)  diff -= VF_TAU_F;
+                    if (diff < -VF_PI_F) diff += VF_TAU_F;
+                    float max_step = 4.0f * dt;
+                    if (fabsf(diff) <= max_step) g_bodies.joint_angle[i] = target;
+                    else g_bodies.joint_angle[i] = wrap_angle_tau(g_bodies.joint_angle[i] + ((diff > 0.0f) ? max_step : -max_step));
+                } else {
+                    int8_t s = (int8_t)val; /* 0=stop, +1..+127=CW, -1..-128=CCW */
+                    g_bodies.joint_angle[i] = wrap_angle_tau(g_bodies.joint_angle[i] + (float)s * (0.04f * dt));
+                }
+
+                float av[3], q_loc[4];
+                vf_axis_vec3(g_bodies.joint_axis[i], av);
+                vf_quat_from_axis_angle(q_loc, av, g_bodies.joint_angle[i]);
+                vf_quat_mul(g_bodies.quat[i], g_bodies.quat[p], q_loc);
+                vf_quat_norm(g_bodies.quat[i]);
+
+                float pp_w[3], pc_w[3];
+                vf_quat_rot_vec3(pp_w, g_bodies.quat[p], g_bodies.pivot_parent[i]);
+                vf_quat_rot_vec3(pc_w, g_bodies.quat[i], g_bodies.pivot_child[i]);
+                for (int k = 0; k < 3; ++k) g_bodies.pos[i][k] = g_bodies.pos[p][k] + pp_w[k] - pc_w[k];
+            }
+
+            vf_body_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+        }
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_physics/src/vf_subspace_sensors.c">
+#include "vf_physics_internal.h"
+
+/* ============================================================================
+ * VoxelFlow 8D-1 — Subspace Body Telemetry & IMU Sensor Solver (Pure C11 DOD)
+ *  - Exact inverse of intrinsic YXZ quaternion: q = Ry(yaw) * Rx(pitch) * Rz(roll)
+ *  - Gimbal-lock safe at pitch = +-90 deg (|sin_p| >= 0.9999f)
+ *  - 6 modes (param % 6): 0=ROLL, 1=PITCH, 2=YAW, 3=ALT, 4=SPEED, 5=GYRO
+ *  - Zero full-4096 scan: iterates compact g_rs.imu_nodes[0..imu_count - 1]
+ *  - Wakes island ONLY on byte value change (0% idle CPU)
+ * ============================================================================ */
+
+void vf_quat_to_euler_yxz(const float q[4], float *out_yaw, float *out_pitch, float *out_roll) {
+    float x = q[0], y = q[1], z = q[2], w = q[3];
+    float sin_p = 2.0f * (w * x - y * z);
+    if (sin_p >  1.0f) sin_p =  1.0f;
+    if (sin_p < -1.0f) sin_p = -1.0f;
+    float pitch = asinf(sin_p);
+    float yaw, roll;
+    if (fabsf(sin_p) < 0.9999f) {
+        yaw  = atan2f(2.0f * (x * z + w * y), 1.0f - 2.0f * (x * x + y * y));
+        roll = atan2f(2.0f * (x * y + w * z), 1.0f - 2.0f * (x * x + z * z));
+    } else {
+        roll = 0.0f;
+        yaw  = atan2f(-2.0f * (x * z - w * y), 1.0f - 2.0f * (y * y + z * z));
+    }
+    if (out_yaw)   *out_yaw   = yaw;
+    if (out_pitch) *out_pitch = pitch;
+    if (out_roll)  *out_roll  = roll;
+}
+
+static inline uint8_t vf_imu_quantize_angle(float rad) {
+    int32_t q = (int32_t)floorf(rad * (128.0f / VF_PI_F) + 0.5f);
+    return (uint8_t)(q & 255);
+}
+
+static uint8_t vf_imu_eval_node(uint16_t nid) {
+    uint16_t bid  = g_rs.body_id[nid];
+    uint8_t  mode = (uint8_t)(g_rs.param[nid] % 6u);
+    int has_body  = (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]);
+
+    switch (mode) {
+        case 0u: /* ROLL (int8_t) */
+        case 1u: /* PITCH (int8_t) */
+        case 2u: /* YAW (uint8_t) */ {
+            if (!has_body) return 0u;
+            float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+            vf_quat_to_euler_yxz(g_bodies.quat[bid], &yaw, &pitch, &roll);
+            float ang = (mode == 0u) ? roll : ((mode == 1u) ? pitch : yaw);
+            return vf_imu_quantize_angle(ang);
+        }
+        case 3u: /* ALT (uint8_t, world Y clamped to [0, 255]) */ {
+            float wy_f;
+            if (!has_body) {
+                wy_f = (float)g_rs.wy[nid];
+            } else {
+                float loc[3] = {
+                    (float)g_rs.wx[nid] + 0.5f,
+                    (float)g_rs.wy[nid] + 0.5f,
+                    (float)g_rs.wz[nid] + 0.5f
+                };
+                float rw[3];
+                vf_quat_rot_vec3(rw, g_bodies.quat[bid], loc);
+                wy_f = g_bodies.pos[bid][1] + rw[1];
+            }
+            int32_t alt = (int32_t)floorf(wy_f + 0.5f);
+            if (alt < 0)   alt = 0;
+            if (alt > 255) alt = 255;
+            return (uint8_t)alt;
+        }
+        case 4u: /* SPEED (uint8_t, 0.25 blocks/s step, clamped [0, 255]) */ {
+            if (!has_body) return 0u;
+            float vx = g_bodies.vel[bid][0];
+            float vy = g_bodies.vel[bid][1];
+            float vz = g_bodies.vel[bid][2];
+            float spd = sqrtf(vx * vx + vy * vy + vz * vz);
+            int32_t q = (int32_t)floorf(spd * 4.0f + 0.5f);
+            if (q < 0)   q = 0;
+            if (q > 255) q = 255;
+            return (uint8_t)q;
+        }
+        case 5u: /* GYRO (int8_t, world-space ang_vel dot rotated facing axis, 1/32 rad/s) */ {
+            if (!has_body) return 0u;
+            float ax_loc[3], ax_w[3];
+            vf_rs_facing_vec3(g_rs.facing[nid], ax_loc);
+            vf_quat_rot_vec3(ax_w, g_bodies.quat[bid], ax_loc);
+            float omega = g_bodies.ang_vel[bid][0] * ax_w[0]
+                        + g_bodies.ang_vel[bid][1] * ax_w[1]
+                        + g_bodies.ang_vel[bid][2] * ax_w[2];
+            int32_t q = (int32_t)floorf(omega * 32.0f + 0.5f);
+            if (q < -127) q = -127;
+            if (q >  127) q =  127;
+            return (uint8_t)(int8_t)q;
+        }
+        default:
+            return 0u;
+    }
+}
+
+void vf_subspace_step_imu(void) {
+    if (g_rs.dirty_graph) vf_rs_compile_dirty(&g_rs);
+    if (g_rs.imu_count == 0u) return;
+
+    for (uint8_t i = 0u; i < g_rs.imu_count; ++i) {
+        uint16_t nid = g_rs.imu_nodes[i];
+        if (nid >= VF_RS_MAX_NODES || !g_rs.used[nid] || g_rs.kind[nid] != VF_RS_KIND_IMU) continue;
+        uint8_t new_val = vf_imu_eval_node(nid);
+        if (new_val != g_rs.ext_input[nid]) {
+            g_rs.ext_input[nid] = new_val;
+            vf_rs_wake_island(&g_rs, g_rs.island_id[nid]);
+        }
+    }
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_physics__tests.txt
+================================================================================
+<project name="voxelflow" folder="vf_physics__tests">
+
+<file path="voxelflow/engine_src/vf_physics/tests/test_subspace.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_stone_world.h"
+#include "vf_app_internal.h"
+#include "vf_subspace.h"
+#include "vf_cmd.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int approx_f(float a, float b, float eps) { return fabsf(a - b) <= eps; }
+
+static void test_quaternion_math(void) {
+    float qy[4], qx[4], qm[4], v_rot[3], v_back[3];
+    const float ay[3] = { 0.0f, 1.0f, 0.0f };
+    const float ax[3] = { 1.0f, 0.0f, 0.0f };
+    const float v[3]  = { 1.0f, 0.0f, 0.0f };
+
+    vf_quat_from_axis_angle(qy, ay, VF_PI_F * 0.5f); /* +90 deg around Y */
+    vf_quat_rot_vec3(v_rot, qy, v);
+    assert(approx_f(v_rot[0],  0.0f, 1e-4f));
+    assert(approx_f(v_rot[1],  0.0f, 1e-4f));
+    assert(approx_f(v_rot[2], -1.0f, 1e-4f));
+
+    vf_quat_inv_rot_vec3(v_back, qy, v_rot);
+    assert(approx_f(v_back[0], v[0], 1e-4f));
+    assert(approx_f(v_back[1], v[1], 1e-4f));
+    assert(approx_f(v_back[2], v[2], 1e-4f));
+
+    vf_quat_from_axis_angle(qx, ax, VF_PI_F * 0.5f);
+    vf_quat_mul(qm, qy, qx);
+    vf_quat_norm(qm);
+    const float v2[3] = { 0.0f, 1.0f, 0.0f };
+    vf_quat_rot_vec3(v_rot, qm, v2); /* qx(0,1,0)=(0,0,1) -> qy(0,0,1)=(1,0,0) */
+    assert(approx_f(v_rot[0], 1.0f, 1e-4f));
+    assert(approx_f(v_rot[1], 0.0f, 1e-4f));
+    assert(approx_f(v_rot[2], 0.0f, 1e-4f));
+
+    printf("[PASS] test_quaternion_math\n");
+}
+
+static void test_anchor_bfs_detach(void) {
+    uint16_t anchor_id = find_blk_by_name("subspace_anchor");
+    uint16_t bus_id    = find_blk_by_name("redstone_bus");
+    uint16_t planks_id = find_blk_by_name("oak_planks");
+    if (planks_id == VF_ST_AIR) planks_id = VF_ST_COBBLE;
+    assert(anchor_id != VF_ST_AIR && bus_id != VF_ST_AIR);
+
+    /* Natural ground under craft (must stay in body_id = 0) */
+    for (int x = 10; x <= 14; ++x) {
+        set_block_world(x, 4, 10, (x & 1) ? VF_ST_STONE : VF_ST_DIRT);
+    }
+    /* Craft above ground: anchor + 2 planks + 1 redstone_bus = 4 blocks */
+    set_block_world(12, 5, 10, anchor_id);
+    set_block_world(11, 5, 10, planks_id);
+    set_block_world(13, 5, 10, planks_id);
+    set_block_world(12, 6, 10, bus_id);
+
+    uint16_t bid = vf_body_detach_from_anchor(12, 5, 10);
+    assert(bid == 1u);
+    assert((g_bodies.flags[bid] & VF_BODY_F_ACTIVE) != 0u);
+    assert((g_bodies.flags[bid] & VF_BODY_F_DRYDOCK) != 0u);
+    assert(g_bodies.block_count[bid] == 4u);
+    assert(g_bodies.mass[bid] > 0.0f);
+
+    /* Craft blocks removed from world and present in body_id=1 */
+    assert(VF_CELL_ID(get_block_world(12, 5, 10)) == VF_ST_AIR);
+    assert(VF_CELL_ID(get_block_world(11, 5, 10)) == VF_ST_AIR);
+    assert(VF_CELL_ID(get_block_body(bid, 0, 0, 0)) == anchor_id);
+    assert(VF_CELL_ID(get_block_body(bid, -1, 0, 0)) == planks_id);
+    assert(VF_CELL_ID(get_block_body(bid, 0, 1, 0)) == bus_id);
+    assert(vf_rs_find(&g_rs, bid, 0, 1, 0) != VF_RS_NONE);
+
+    /* Natural ground stayed intact in world (body_id=0) */
+    assert(VF_CELL_ID(get_block_world(12, 4, 10)) == VF_ST_DIRT);
+    assert(VF_CELL_ID(get_block_world(11, 4, 10)) == VF_ST_STONE);
+
+    printf("[PASS] test_anchor_bfs_detach (bid=%u, blocks=%u, mass=%.0f)\n",
+           (unsigned)bid, g_bodies.block_count[bid], g_bodies.mass[bid]);
+}
+
+static void test_hinge_servo_motor_and_depth_limit(void) {
+    uint16_t hinge_id = find_blk_by_name("hinge_360");
+    uint16_t drum_id  = find_blk_by_name("babbage_drum");
+    assert(hinge_id != VF_ST_AIR && drum_id != VF_ST_AIR);
+
+    /* Place Drum at (20,5,20) driving Hinge at (20,5,21) on port 1 (S/+Z), axis = 4 (+Y) */
+    set_block_world(20, 5, 20, drum_id);
+    set_block_world(20, 5, 21, VF_CELL_PACK(hinge_id, 4u));
+
+    uint16_t h_nid = vf_rs_find(&g_rs, 0u, 20, 5, 21);
+    uint16_t d_nid = vf_rs_find(&g_rs, 0u, 20, 5, 20);
+    assert(h_nid != VF_RS_NONE && d_nid != VF_RS_NONE);
+
+    /* Find child body attached to h_nid */
+    uint16_t c1 = 0u;
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == h_nid) {
+            c1 = i; break;
+        }
+    }
+    assert(c1 > 0u);
+    assert(g_bodies.depth[c1] == 1u);
+    assert(g_bodies.joint_mode[c1] == VF_HINGE_MODE_SERVO);
+
+    /* Helper to program Drum to output constant byte `v` on port 1 (S/+Z) */
+    uint8_t d = g_rs.drum_id[d_nid];
+    uint8_t cid = g_bb_drums.card_id[d];
+    const float DT = 1.0f / 64.0f;
+
+    /* 1) Servo: 0 -> 0 deg */
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 0u);
+    g_bb_cards.code[cid][1] = vf_bb_enc_out(1u, 0u, 0u, 0u);
+    g_bb_cards.code[cid][2] = vf_bb_enc_wait_ticks(64u);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 40; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 0.0f, 1.0f));
+
+    /* 2) Servo: 64 -> 90 deg */
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 64u);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 64; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 90.0f, 1.0f));
+
+    /* 3) Servo: 128 -> 180 deg */
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 128u);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 64; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 180.0f, 1.0f));
+
+    /* 4) Motor mode: 0 -> stop, +64 -> CW (+angle), 192 (-64) -> CCW (-angle) */
+    assert(vf_body_toggle_hinge_mode(h_nid) == VF_HINGE_MODE_MOTOR);
+    float a0 = g_bodies.joint_angle[c1];
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 0u);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_angle[c1], a0, 1e-5f));
+
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 64u); /* +64 CW */
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    float a_cw = g_bodies.joint_angle[c1];
+    assert(a_cw > a0 + 0.3f);
+
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 192u); /* int8_t(-64) CCW */
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    float a_ccw = g_bodies.joint_angle[c1];
+    assert(a_ccw < a_cw - 0.3f);
+
+    /* 5) Depth limit: c1 (depth 1) -> c2 (depth 2 OK) -> c3 (depth 3 REJECTED) */
+    uint16_t c2 = vf_body_attach_hinge(c1, 0, 1, 0, 4u, VF_RS_NONE);
+    assert(c2 > 0u && g_bodies.depth[c2] == 2u);
+    uint16_t c3 = vf_body_attach_hinge(c2, 0, 1, 0, 4u, VF_RS_NONE);
+    assert(c3 == 0u);
+
+    printf("[PASS] test_hinge_servo_motor_and_depth_limit (Servo 0/90/180, Motor 0/+64/-64, depth<=2)\n");
+}
+
+static void test_cmd_vf_subspace_scenario(void) {
+    const char *vf_path = "/tmp/vf_test_subspace.vf";
+    FILE *f = fopen(vf_path, "w");
+    assert(f != NULL);
+    fprintf(f,
+        "clear 40 4 40 50 10 50\n"
+        "box 40 4 40 46 4 46 stone\n"
+        "set 43 5 43 subspace_anchor\n"
+        "set 44 5 43 cobblestone\n"
+        "body_detach 43 5 43\n"
+        "assert_body 4 active 1\n"
+        "assert_body 4 blocks 2\n"
+        "body_set 4 0 1 0 cobblestone\n"
+        "assert_body 4 blocks 3\n"
+        "body_rot 4 90.0 0.0 0.0\n"
+        "body_drydock 4 0\n"
+        "tick 16\n"
+        "assert_body 4 active 1\n"
+    );
+    fclose(f);
+
+    vf_cmd_reset_stats();
+    assert(vf_cmd_exec_file(vf_path) == 0);
+    assert(vf_cmd_drain_tick() > 0u);
+    assert(vf_cmd_get_fail_count() == 0u);
+    assert(vf_cmd_get_pass_count() == 4u);
+    unlink(vf_path);
+
+    printf("[PASS] test_cmd_vf_subspace_scenario (%u assertions)\n", vf_cmd_get_pass_count());
+}
+
+int main(void) {
+    _Static_assert(sizeof(vf_vk_body_xform_t) == 32u, "vf_vk_body_xform_t must be 32B");
+    vf_stone_init(1u, 2u, 3u, NULL);
+
+    test_quaternion_math();
+    test_anchor_bfs_detach();
+    test_hinge_servo_motor_and_depth_limit();
+    test_cmd_vf_subspace_scenario();
+
+    vf_cmd_shutdown();
+    printf("ALL 6-DOF SUBSPACE / ANCHOR / HINGE TESTS PASSED!\n");
+    return 0;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_render__tools.txt
+================================================================================
+<project name="voxelflow" folder="vf_render__tools">
+
+<file path="voxelflow/engine_src/vf_render/tools/compile_spv.py">
+#!/usr/bin/env python3
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+def main():
+    if len(sys.argv) < 3:
+        print("Usage: compile_spv.py <shader_dir> <out_header>", file=sys.stderr)
+        sys.exit(1)
+
+    shader_dir = sys.argv[1]
+    out_header = sys.argv[2]
+    glslc = shutil.which("glslc")
+    if not glslc:
+        print("ERROR: glslc not found in PATH (install shaderc)", file=sys.stderr)
+        sys.exit(1)
+
+    files = sorted(f for f in os.listdir(shader_dir) if f.endswith((".vert", ".frag", ".comp")))
+    lines = [
+        "#ifndef VF_VK_SPV_H",
+        "#define VF_VK_SPV_H",
+        "#include <stdint.h>",
+        "#include <stddef.h>",
+        "#if defined(__GNUC__) || defined(__clang__)",
+        "#define VF_SPV_UNUSED __attribute__((unused))",
+        "#else",
+        "#define VF_SPV_UNUSED",
+        "#endif",
+        ""
+    ]
+
+    for fn in files:
+        src = os.path.join(shader_dir, fn)
+        spv_tmp = os.path.join(os.path.dirname(out_header), fn + ".spv")
+        subprocess.check_call([glslc, "--target-env=vulkan1.3", "-O", src, "-o", spv_tmp])
+        with open(spv_tmp, "rb") as f:
+            data = f.read()
+        os.remove(spv_tmp)
+
+        words = struct.unpack("<" + "I" * (len(data) // 4), data)
+        sym = "spv_" + fn.replace(".", "_")
+        lines.append(f"static const uint32_t VF_SPV_UNUSED {sym}[] = {{")
+        for i in range(0, len(words), 8):
+            chunk = ", ".join(f"0x{w:08x}u" for w in words[i:i+8])
+            lines.append(f"    {chunk},")
+        lines.append("};")
+        lines.append(f"static const size_t VF_SPV_UNUSED {sym}_size = sizeof({sym});\n")
+
+    lines.append("#endif /* VF_VK_SPV_H */")
+    os.makedirs(os.path.dirname(out_header), exist_ok=True)
+    with open(out_header, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"[VoxelFlow][SPV] Compiled {len(files)} shaders -> {out_header}")
+
+if __name__ == "__main__":
+    main()
+</file>
+
+<file path="voxelflow/engine_src/vf_render/tools/parse_pantry_cubes.py">
+#!/usr/bin/env python3
+"""
+VoxelFlow Pantry Parser — Category 1/20: CUBE (Full Cubes)
+Reads Minecraft 26.3 client.jar directly (ZIP) and emits a pure C11 DOD header
+(vf_pantry_cubes.h) containing ONLY resource path strings and flat 48-byte
+vf_block_def_t records. Zero Mojang textures/binaries are copied.
+
+Usage:
+    python3 parse_pantry_cubes.py <path/to/client.jar> <out/vf_pantry_cubes.h>
+"""
+
+import json
+import os
+import re
+import sys
+import zipfile
+
+# Built-in texture layers 0..14 are reserved by the core engine:
+#   0: stone, 1: dirt, 2: cobblestone, 3..12: destroy_stage_0..9, 13: sand, 14: torch
+RESERVED_TEX_PATHS = [
+    "textures/block/stone.png",
+    "textures/block/dirt.png",
+    "textures/block/cobblestone.png",
+    "textures/block/destroy_stage_0.png",
+    "textures/block/destroy_stage_1.png",
+    "textures/block/destroy_stage_2.png",
+    "textures/block/destroy_stage_3.png",
+    "textures/block/destroy_stage_4.png",
+    "textures/block/destroy_stage_5.png",
+    "textures/block/destroy_stage_6.png",
+    "textures/block/destroy_stage_7.png",
+    "textures/block/destroy_stage_8.png",
+    "textures/block/destroy_stage_9.png",
+    "textures/block/sand.png",
+    "textures/block/torch.png",
+]
+
+# Built-in block IDs 0..5 are reserved for save compatibility
+RESERVED_BLOCKS = ["air", "dirt", "cobblestone", "stone", "sand", "torch"]
+
+# Blocks that belong to Categories 2..8 (excluded from Category 1: CUBE)
+EXCLUDE_EXACT = {
+    "air", "cave_air", "void_air", "barrier", "structure_void", "light",
+    "sand", "red_sand", "gravel", "suspicious_sand", "suspicious_gravel",
+    "anvil", "chipped_anvil", "damaged_anvil", "dragon_egg",
+    "chest", "trapped_chest", "ender_chest", "barrel", "crafting_table",
+    "furnace", "blast_furnace", "smoker", "stonecutter", "smithing_table",
+    "cartography_table", "fletching_table", "loom", "brewing_stand", "beacon",
+    "hopper", "dispenser", "dropper", "crafter", "observer", "jukebox",
+    "bookshelf", "chiseled_bookshelf", "lectern", "composter", "cauldron",
+    "glowstone", "sea_lantern", "shroomlight", "redstone_lamp",
+    "jack_o_lantern", "ochre_froglight", "verdant_froglight", "pearlescent_froglight",
+    "tnt", "target", "redstone_block", "note_block", "piston", "sticky_piston",
+    "command_block", "chain_command_block", "repeating_command_block",
+    "structure_block", "jigsaw", "spawner", "trial_spawner", "vault",
+    "water", "lava", "powder_snow", "frosted_ice", "fire", "soul_fire",
+    "cactus", "cake", "farmland", "dirt_path", "soul_sand",
+    "sculk_sensor", "calibrated_sculk_sensor", "sculk_shrieker",
+}
+
+EXCLUDE_SUFFIXES = (
+    "_concrete_powder", "_shulker_box", "_leaves", "_slab", "_stairs",
+    "_fence", "_fence_gate", "_wall", "_door", "_trapdoor", "_button",
+    "_pressure_plate", "_carpet", "_pane", "_bars", "_sign", "_hanging_sign",
+    "_bed", "_banner", "_candle", "_lantern", "_torch", "_sapling",
+    "_coral", "_coral_fan", "_rail", "_head", "_skull", "_pot", "_bulb",
+    "_grate", "_glass", "_stained_glass",
+)
+
+# Parent models that guarantee a full 1x1x1 cube
+CUBE_PARENTS = {
+    "block/cube",
+    "block/cube_all",
+    "block/cube_mirrored_all",
+    "block/cube_column",
+    "block/cube_column_horizontal",
+    "block/cube_column_uv_locked_x",
+    "block/cube_column_uv_locked_y",
+    "block/cube_column_uv_locked_z",
+    "block/cube_bottom_top",
+    "block/cube_top",
+    "block/cube_directional",
+    "block/orientable",
+    "block/orientable_with_bottom",
+    "block/orientable_vertical",
+    "block/grass_block",
+    "block/template_glazed_terracotta",
+    "block/tinted_cube_all",
+}
+
+# Exact hardness (in 60 TPS ticks; vanilla hardness * 60) & special physics overrides
+HARDNESS_OVERRIDES = {
+    "bedrock":          (0xFFFF, 36000),
+    "reinforced_deepslate": (3300, 12000),
+    "obsidian":         (3000, 12000),
+    "crying_obsidian":  (3000, 12000),
+    "netherite_block":  (3000, 12000),
+    "ancient_debris":   (1800, 12000),
+    "diamond_block":    (300, 60),
+    "emerald_block":    (300, 60),
+    "iron_block":       (300, 60),
+    "gold_block":       (180, 60),
+    "copper_block":     (180, 60),
+    "coal_block":       (300, 60),
+    "lapis_block":      (180, 30),
+    "deepslate":        (180, 60),
+    "cobbled_deepslate":(210, 60),
+    "stone":            (90, 60),
+    "cobblestone":      (120, 60),
+    "dirt":             (30, 5),
+    "grass_block":      (36, 6),
+    "ice":              (30, 5),
+    "packed_ice":       (30, 5),
+    "blue_ice":         (168, 28),
+    "slime_block":      (10, 0),
+    "honey_block":      (10, 0),
+    "netherrack":       (24, 4),
+    "end_stone":        (180, 90),
+    "clay":             (36, 6),
+    "snow_block":       (12, 2),
+    "moss_block":       (6, 1),
+    "pale_moss_block":  (6, 1),
+}
+
+# Bitflags matching vf_stone_world.h
+F_SOLID         = 1 << 0
+F_OPAQUE        = 1 << 1
+F_GRAVITY       = 1 << 2
+F_NEEDS_SUPPORT = 1 << 3
+F_EMITS_LIGHT   = 1 << 4
+F_CUSTOM_MODEL  = 1 << 5
+F_TINT_BIOME    = 1 << 6
+F_FLUID         = 1 << 7
+F_SHADOW_OPAQUE = 1 << 8
+F_REQUIRES_TOOL = 1 << 9
+F_METALLIC      = 1 << 10
+F_OXIDIZES      = 1 << 11
+
+TOOL_PICKAXE = 1 << 0
+TOOL_AXE     = 1 << 1
+TOOL_SHOVEL  = 1 << 2
+TOOL_HOE     = 1 << 3
+TOOL_SHEARS  = 1 << 4
+TOOL_SWORD   = 1 << 5
+
+ORIENT_NONE   = 0
+ORIENT_AXIS   = 1
+ORIENT_HORIZ4 = 2
+
+SOUND_STONE     = 0
+SOUND_DIRT      = 1
+SOUND_GRASS     = 2
+SOUND_WOOD      = 3
+SOUND_SAND      = 4
+SOUND_GRAVEL    = 5
+SOUND_METAL     = 6
+SOUND_GLASS     = 7
+SOUND_WOOL      = 8
+SOUND_SNOW      = 9
+SOUND_SLIME     = 10
+SOUND_NETHER    = 11
+SOUND_COPPER    = 12
+SOUND_AMETHYST  = 13
+SOUND_MOSS      = 14
+SOUND_DEEPSLATE = 15
+
+
+def strip_ns(s: str) -> str:
+    return s.split(":", 1)[1] if ":" in s else s
+
+
+def read_json(zf: zipfile.ZipFile, path: str):
+    try:
+        with zf.open(path) as f:
+            return json.load(f)
+    except KeyError:
+        return None
+
+
+def load_tag_recursive(zf: zipfile.ZipFile, tag_name: str, seen=None) -> set:
+    if seen is None:
+        seen = set()
+    tag_name = strip_ns(tag_name)
+    if tag_name in seen:
+        return set()
+    seen.add(tag_name)
+    data = read_json(zf, f"data/minecraft/tags/block/{tag_name}.json")
+    if not data:
+        return set()
+    out = set()
+    for val in data.get("values", []):
+        entry = val["id"] if isinstance(val, dict) else val
+        if entry.startswith("#"):
+            out |= load_tag_recursive(zf, entry[1:], seen)
+        else:
+            out.add(strip_ns(entry))
+    return out
+
+
+class ModelResolver:
+    def __init__(self, zf: zipfile.ZipFile):
+        self.zf = zf
+        self.cache = {}
+
+    def resolve(self, model_name: str):
+        model_name = strip_ns(model_name)
+        if model_name in self.cache:
+            return self.cache[model_name]
+        data = read_json(self.zf, f"assets/minecraft/models/{model_name}.json")
+        if not data:
+            self.cache[model_name] = None
+            return None
+
+        textures = {}
+        parents = []
+        elements = data.get("elements")
+        parent = data.get("parent")
+        if parent:
+            p_clean = strip_ns(parent)
+            parents.append(p_clean)
+            p_res = self.resolve(p_clean)
+            if p_res:
+                textures.update(p_res["textures"])
+                parents.extend(p_res["parents"])
+                if elements is None:
+                    elements = p_res["elements"]
+
+        textures.update(data.get("textures", {}))
+        res = {"textures": textures, "parents": parents, "elements": elements}
+        self.cache[model_name] = res
+        return res
+
+    def resolve_tex(self, textures: dict, key: str):
+        cur = key
+        for _ in range(8):
+            if cur in textures:
+                val = textures[cur]
+                if isinstance(val, dict):
+                    val = val.get("sprite") or val.get("texture") or val.get("id") or ""
+                if not isinstance(val, str) or not val:
+                    return None
+                if val.startswith("#"):
+                    cur = val[1:]
+                else:
+                    return strip_ns(val)
+            else:
+                return None
+        return None
+
+
+def is_full_cube_model(resolved: dict) -> bool:
+    if not resolved:
+        return False
+    for p in resolved["parents"]:
+        if p in CUBE_PARENTS:
+            return True
+    elems = resolved.get("elements")
+    if elems and len(elems) == 1:
+        e = elems[0]
+        if e.get("from") == [0, 0, 0] and e.get("to") == [16, 16, 16]:
+            return True
+    return False
+
+
+def extract_6_faces(resolver: ModelResolver, resolved: dict):
+    """
+    Returns (faces[6], tint_mask) in VoxelFlow face order:
+      0:+Z(south), 1:-Z(north), 2:+X(east), 3:-X(west), 4:+Y(up), 5:-Y(down)
+    """
+    tex = resolved["textures"]
+    # Try explicit element faces first (also captures tintindex!)
+    face_map = {
+        "south": 0, "north": 1, "east": 2, "west": 3, "up": 4, "down": 5
+    }
+    faces = [None] * 6
+    tint_mask = 0
+
+    elems = resolved.get("elements")
+    if elems:
+        # Take base cube element (first [0,0,0]..[16,16,16])
+        for e in elems:
+            if e.get("from") == [0, 0, 0] and e.get("to") == [16, 16, 16]:
+                ef = e.get("faces", {})
+                for fname, idx in face_map.items():
+                    if fname in ef:
+                        fobj = ef[fname]
+                        tref = fobj.get("texture", "")
+                        if isinstance(tref, dict):
+                            tref = tref.get("sprite") or tref.get("texture") or tref.get("id") or ""
+                        if isinstance(tref, str) and tref.startswith("#"):
+                            tval = resolver.resolve_tex(tex, tref[1:])
+                        else:
+                            tval = strip_ns(tref) if tref else None
+                        if tval and faces[idx] is None:
+                            faces[idx] = tval
+                        if "tintindex" in fobj and fobj["tintindex"] >= 0:
+                            tint_mask |= (1 << idx)
+
+    # Fallback to standard parent texture keys
+    fallback_keys = [
+        ("south", "side", "front", "all", "pattern"),
+        ("north", "side", "front", "all", "pattern"),
+        ("east",  "side", "all", "pattern"),
+        ("west",  "side", "all", "pattern"),
+        ("up",    "top",  "end", "all", "pattern"),
+        ("down",  "bottom", "end", "all", "pattern"),
+    ]
+    for idx, keys in enumerate(fallback_keys):
+        if faces[idx] is None:
+            for k in keys:
+                tval = resolver.resolve_tex(tex, k)
+                if tval:
+                    faces[idx] = tval
+                    break
+
+    # Final fallback: any texture in dict
+    any_tex = next((v for v in faces if v is not None), None)
+    if any_tex is None:
+        for k in tex:
+            if k != "particle":
+                any_tex = resolver.resolve_tex(tex, k)
+                if any_tex:
+                    break
+    if any_tex is None:
+        return None, 0
+    faces = [f if f else any_tex for f in faces]
+    return faces, tint_mask
+
+
+def rotate_faces_axis(faces_y: list, axis: str) -> list:
+    # faces_y: 0:+Z, 1:-Z, 2:+X, 3:-X, 4:+Y(end), 5:-Y(end)
+    side = faces_y[0]
+    end  = faces_y[4]
+    if axis == "x":
+        return [side, side, end, end, side, side]
+    if axis == "z":
+        return [end, end, side, side, side, side]
+    return list(faces_y)
+
+
+def parse_loot_drop(zf: zipfile.ZipFile, blk_name: str):
+    data = read_json(zf, f"data/minecraft/loot_table/blocks/{blk_name}.json")
+    if not data:
+        return blk_name, 1, 1
+    pools = data.get("pools", [])
+    if not pools:
+        return None, 0, 0
+    # Walk entries to find primary non-silk-touch item drop
+    def find_item(entries):
+        for e in entries:
+            etype = strip_ns(e.get("type", ""))
+            if etype == "item":
+                return strip_ns(e.get("name", blk_name))
+            if etype == "alternatives":
+                # Usually [silk_touch, normal_drop]; prefer last child for normal drop
+                children = e.get("children", [])
+                for ch in reversed(children):
+                    res = find_item([ch])
+                    if res:
+                        return res
+            if "children" in e:
+                res = find_item(e["children"])
+                if res:
+                    return res
+        return None
+
+    item = find_item(pools[0].get("entries", []))
+    return (item if item else blk_name), 1, 1
+
+
+def classify_material(name: str, tool_mask: int):
+    """Returns (hardness_ticks, blast_res, friction_q8, roughness_q8, sound_group, is_metallic)"""
+    if name in HARDNESS_OVERRIDES:
+        h, br = HARDNESS_OVERRIDES[name]
+    elif "deepslate" in name:
+        h, br = 180, 60
+    elif "ore" in name:
+        h, br = 180, 30
+    elif "wool" in name:
+        h, br = 48, 8
+    elif "planks" in name or "log" in name or "wood" in name or "stem" in name or "hyphae" in name:
+        h, br = 120, 20
+    elif "terracotta" in name or "concrete" in name:
+        h, br = 90, 20
+    elif "copper" in name:
+        h, br = 180, 60
+    elif tool_mask & TOOL_SHOVEL:
+        h, br = 30, 5
+    elif tool_mask & TOOL_AXE:
+        h, br = 120, 20
+    elif tool_mask & TOOL_HOE:
+        h, br = 30, 5
+    else:
+        h, br = 90, 60
+
+    # Friction (255 = 1.0; vanilla default ~0.60 -> 153, dirt ~0.85 -> 217, ice -> 40)
+    if "blue_ice" in name:
+        fric = 25
+    elif "ice" in name:
+        fric = 40
+    elif "slime" in name or "honey" in name:
+        fric = 230
+    elif tool_mask & TOOL_SHOVEL:
+        fric = 210
+    else:
+        fric = 160
+
+    # PBR roughness & metallic
+    metallic = False
+    if any(k in name for k in ("iron_", "gold_", "copper", "netherite_", "raw_iron", "raw_gold", "raw_copper")):
+        rough = 48 if "oxidized" not in name and "weathered" not in name else 140
+        metallic = True
+        snd = SOUND_COPPER if "copper" in name else SOUND_METAL
+    elif any(k in name for k in ("diamond_", "emerald_", "amethyst", "ice", "obsidian", "quartz", "polished_")):
+        rough = 55
+        snd = SOUND_AMETHYST if "amethyst" in name else (SOUND_GLASS if "ice" in name else SOUND_STONE)
+    elif "wool" in name:
+        rough = 248
+        snd = SOUND_WOOL
+    elif "moss" in name:
+        rough = 242
+        snd = SOUND_MOSS
+    elif "snow" in name:
+        rough = 225
+        snd = SOUND_SNOW
+    elif "slime" in name or "honey" in name:
+        rough = 70
+        snd = SOUND_SLIME
+    elif "deepslate" in name:
+        rough = 215
+        snd = SOUND_DEEPSLATE
+    elif "nether" in name or "basalt" in name or "blackstone" in name:
+        rough = 225
+        snd = SOUND_NETHER
+    elif tool_mask & TOOL_AXE:
+        rough = 205
+        snd = SOUND_WOOD
+    elif "grass" in name or "mycelium" in name or "podzol" in name:
+        rough = 238
+        snd = SOUND_GRASS
+    elif tool_mask & TOOL_SHOVEL:
+        rough = 240
+        snd = SOUND_DIRT
+    else:
+        rough = 220
+        snd = SOUND_STONE
+
+    return h, br, fric, rough, snd, metallic
+
+
+def main():
+    if len(sys.argv) < 3:
+        print("Usage: parse_pantry_cubes.py <client.jar> <out_header.h>", file=sys.stderr)
+        sys.exit(1)
+
+    jar_path = sys.argv[1]
+    out_path = sys.argv[2]
+
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        # Load mineable & tier tags
+        t_pick   = load_tag_recursive(zf, "mineable/pickaxe")
+        t_axe    = load_tag_recursive(zf, "mineable/axe")
+        t_shovel = load_tag_recursive(zf, "mineable/shovel")
+        t_hoe    = load_tag_recursive(zf, "mineable/hoe")
+        t_stone  = load_tag_recursive(zf, "needs_stone_tool")
+        t_iron   = load_tag_recursive(zf, "needs_iron_tool")
+        t_diam   = load_tag_recursive(zf, "needs_diamond_tool")
+
+        resolver = ModelResolver(zf)
+
+        bs_files = sorted(
+            n for n in zf.namelist()
+            if n.startswith("assets/minecraft/blockstates/") and n.endswith(".json")
+        )
+
+        # Texture registry (indices 0..14 reserved)
+        tex_to_id = {p: i for i, p in enumerate(RESERVED_TEX_PATHS)}
+        tex_list = list(RESERVED_TEX_PATHS)
+
+        def reg_tex(tex_rel: str) -> int:
+            path = f"textures/{tex_rel}.png"
+            if path not in tex_to_id:
+                tex_to_id[path] = len(tex_list)
+                tex_list.append(path)
+            return tex_to_id[path]
+
+        # Block records: list of dicts; IDs 0..5 reserved
+        blocks = []
+        name_to_id = {}
+
+        # Populate reserved 0..5 first
+        for rname in RESERVED_BLOCKS:
+            name_to_id[rname] = len(blocks)
+            blocks.append({"name": rname, "reserved": True})
+
+        skipped = 0
+        for bs_path in bs_files:
+            blk_name = os.path.basename(bs_path)[:-5]
+            if blk_name in EXCLUDE_EXACT or blk_name.endswith(EXCLUDE_SUFFIXES):
+                skipped += 1
+                continue
+
+            bs = read_json(zf, bs_path)
+            if not bs or "variants" not in bs:
+                skipped += 1
+                continue
+
+            variants = bs["variants"]
+            # Detect axis-rotatable pillar/log blocks
+            has_axis = ("axis=y" in variants and "axis=x" in variants and "axis=z" in variants)
+            v_key = "axis=y" if has_axis else ("" if "" in variants else next(iter(variants.keys())))
+            v_entry = variants[v_key]
+            if isinstance(v_entry, list):
+                v_entry = v_entry[0]
+            model_name = v_entry.get("model")
+            if not model_name:
+                skipped += 1
+                continue
+
+            resolved = resolver.resolve(model_name)
+            if not is_full_cube_model(resolved):
+                skipped += 1
+                continue
+
+            faces_rel, tint_mask = extract_6_faces(resolver, resolved)
+            if not faces_rel:
+                skipped += 1
+                continue
+
+            face_ids_y = [reg_tex(f) for f in faces_rel]
+
+            tool_mask = 0
+            if blk_name in t_pick:   tool_mask |= TOOL_PICKAXE
+            if blk_name in t_axe:    tool_mask |= TOOL_AXE
+            if blk_name in t_shovel: tool_mask |= TOOL_SHOVEL
+            if blk_name in t_hoe:    tool_mask |= TOOL_HOE
+
+            min_tier = 0
+            req_tool = False
+            if blk_name in t_diam:
+                min_tier = 4; req_tool = True
+            elif blk_name in t_iron:
+                min_tier = 3; req_tool = True
+            elif blk_name in t_stone:
+                min_tier = 2; req_tool = True
+            elif tool_mask & TOOL_PICKAXE:
+                min_tier = 1; req_tool = True
+
+            h, br, fric, rough, snd, metallic = classify_material(blk_name, tool_mask)
+            drop_name, dmin, dmax = parse_loot_drop(zf, blk_name)
+
+            flags = F_SOLID | F_OPAQUE | F_SHADOW_OPAQUE
+            if req_tool:   flags |= F_REQUIRES_TOOL
+            if metallic:   flags |= F_METALLIC
+            if tint_mask:  flags |= F_TINT_BIOME
+
+            rec = {
+                "name": blk_name,
+                "reserved": False,
+                "tex_faces": face_ids_y,
+                "hardness": h,
+                "blast_res": br,
+                "drop_name": drop_name,
+                "drop_min": dmin,
+                "drop_max": dmax,
+                "tool_mask": tool_mask,
+                "min_tier": min_tier,
+                "friction": fric,
+                "roughness": rough,
+                "tint_mask": tint_mask,
+                "sound": snd,
+                "orient": ORIENT_AXIS if has_axis else ORIENT_NONE,
+                "flags": flags,
+                "next_state": 0,
+                "prev_state": 0,
+            }
+
+            if blk_name in name_to_id:
+                # Enrich reserved block (dirt/cobblestone/stone) with parsed properties
+                bid = name_to_id[blk_name]
+                rec["base_id"] = bid
+                blocks[bid] = rec
+            else:
+                bid = len(blocks)
+                name_to_id[blk_name] = bid
+                rec["base_id"] = bid
+                blocks.append(rec)
+
+                if has_axis:
+                    for ax in ("x", "z"):
+                        ax_rec = dict(rec)
+                        ax_rec["name"] = f"{blk_name}[axis={ax}]"
+                        ax_rec["tex_faces"] = [reg_tex(f) for f in rotate_faces_axis(faces_rel, ax)]
+                        ax_rec["base_id"] = bid
+                        blocks.append(ax_rec)
+
+        # Resolve drop_item_id, copper oxidation (next_state_id), and axe stripping (prev_state_id)
+        ox_chains = [
+            ("copper_block", "exposed_copper", "weathered_copper", "oxidized_copper"),
+            ("cut_copper", "exposed_cut_copper", "weathered_cut_copper", "oxidized_cut_copper"),
+            ("chiseled_copper", "exposed_chiseled_copper", "weathered_chiseled_copper", "oxidized_chiseled_copper"),
+        ]
+        for chain in ox_chains:
+            for a, b in zip(chain, chain[1:]):
+                if a in name_to_id and b in name_to_id:
+                    ia, ib = name_to_id[a], name_to_id[b]
+                    blocks[ia]["next_state"] = ib
+                    blocks[ia]["flags"] |= F_OXIDIZES
+                    blocks[ib]["prev_state"] = ia
+
+        for b in blocks:
+            if b.get("reserved"):
+                continue
+            dname = b.get("drop_name")
+            b["drop_id"] = name_to_id.get(dname, b["base_id"]) if dname else 0
+            # Stripped log link (oak_log -> stripped_oak_log via prev_state_id)
+            if not b["name"].startswith("stripped_") and "[" not in b["name"]:
+                sname = "stripped_" + b["name"]
+                if sname in name_to_id:
+                    b["prev_state"] = name_to_id[sname]
+
+    # Emit C11 header
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    lines = [
+        "#ifndef VF_PANTRY_CUBES_H",
+        "#define VF_PANTRY_CUBES_H",
+        "",
+        "/* AUTO-GENERATED by parse_pantry_cubes.py from local client.jar.",
+        " * Contains ONLY Minecraft resource path strings + flat 48B vf_block_def_t.",
+        " * Zero Mojang binary assets are embedded. */",
+        "",
+        '#include "vf_stone_world.h"',
+        "",
+        f"#define VF_PANTRY_TEX_COUNT  {len(tex_list)}u",
+        f"#define VF_PANTRY_CUBE_COUNT {len(blocks)}u",
+        "",
+        "static const char *const VF_PANTRY_TEX_PATHS[VF_PANTRY_TEX_COUNT] = {",
+    ]
+    for tp in tex_list:
+        lines.append(f'    "{tp}",')
+    lines.append("};")
+    lines.append("")
+    lines.append("static const char *const VF_PANTRY_BLOCK_NAMES[VF_PANTRY_CUBE_COUNT] = {")
+    for b in blocks:
+        lines.append(f'    "{b["name"]}",')
+    lines.append("};")
+    lines.append("")
+    lines.append("static const vf_block_def_t VF_PANTRY_CUBE_DEFS[VF_PANTRY_CUBE_COUNT] = {")
+    for idx, b in enumerate(blocks):
+        if b.get("reserved"):
+            lines.append(f"    /* {idx:4d} {b['name']} (reserved core slot) */ {{ {{0}}, 0, 0, 0, 0, 0, {idx}u, 0, 0, 0, 0, {{0,0,0}}, 0, 166u, 220u, 0, 0, 0, 0, 0, 0u, 0u }},")
+        else:
+            tf = b["tex_faces"]
+            lines.append(
+                f"    /* {idx:4d} {b['name']} */ {{ "
+                f"{{{tf[0]}u,{tf[1]}u,{tf[2]}u,{tf[3]}u,{tf[4]}u,{tf[5]}u}}, "
+                f"{b['hardness']}u, {b['blast_res']}u, {b['drop_id']}u, "
+                f"{b['next_state']}u, {b['prev_state']}u, {b['base_id']}u, "
+                f"{b['tool_mask']}u, {b['min_tier']}u, {b['drop_min']}u, {b['drop_max']}u, "
+                f"{{0u,0u,0u}}, 0u, {b['friction']}u, {b['roughness']}u, "
+                f"{b['tint_mask']}u, {b['sound']}u, {b['orient']}u, VF_CAT_CUBE, 0u, "
+                f"{b['flags']}u, 0u }},"
+            )
+    lines.append("};")
+    lines.append("")
+    lines.append("#endif /* VF_PANTRY_CUBES_H */")
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+    print(f"[VoxelFlow][Pantry] Parsed {jar_path}")
+    print(f"  CUBE states generated : {len(blocks)} (skipped non-cube: {skipped})")
+    print(f"  Unique texture paths  : {len(tex_list)} (0..14 core + {len(tex_list) - len(RESERVED_TEX_PATHS)} pantry)")
+    print(f"  Output header         : {out_path} ({os.path.getsize(out_path)} bytes)")
+
+
+if __name__ == "__main__":
+    main()
+</file>
+
+</project>

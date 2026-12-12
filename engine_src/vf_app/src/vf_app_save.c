@@ -19,10 +19,10 @@ void vf_stone_save(void) {
     memcpy(plyr.inv, g_inv, sizeof(g_inv));
     vf_tlv_write_chunk(f, VF_TAG_PLYR, &plyr, (uint32_t)sizeof(plyr));
 
-    /* Chunk 2: SECS (patch length after streaming RLE sections) */
+    /* Chunk 2: SECS (world 0 only; ship sections saved in BSEC) */
     uint32_t mod_cnt = 0u;
     for (uint32_t i = 0; i < g_sec_cnt; ++i) {
-        if (g_secs[i].modified && g_secs[i].blk_data) mod_cnt++;
+        if (g_secs[i].body_id == 0u && g_secs[i].modified && g_secs[i].blk_data) mod_cnt++;
     }
     uint32_t sec_hdr[2] = { VF_TAG_SECS, 0u };
     long sec_hdr_pos = ftell(f);
@@ -31,7 +31,7 @@ void vf_stone_save(void) {
     fwrite(&mod_cnt, sizeof(uint32_t), 1u, f);
     uint16_t rle[8192];
     for (uint32_t i = 0; i < g_sec_cnt; ++i) {
-        if (!g_secs[i].modified || !g_secs[i].blk_data) continue;
+        if (g_secs[i].body_id != 0u || !g_secs[i].modified || !g_secs[i].blk_data) continue;
         int32_t coords[3] = { g_secs[i].sx, g_secs[i].sy, g_secs[i].sz };
         fwrite(coords, sizeof(int32_t), 3u, f);
         uint32_t rle_pairs = 0u, pos = 0u;
@@ -53,10 +53,10 @@ void vf_stone_save(void) {
     fwrite(&sec_len, sizeof(uint32_t), 1u, f);
     fseek(f, sec_end, SEEK_SET);
 
-    /* Chunk 3: CONT (only active containers; masks/hash/tickers rebuilt on load) */
+    /* Chunk 3: CONT (world 0 containers only; ship containers saved in BCNT) */
     uint32_t cont_cnt = 0u;
     for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) {
-        if (g_cont.hdrs[i].flags & VF_CONT_F_USED) cont_cnt++;
+        if ((g_cont.hdrs[i].flags & VF_CONT_F_USED) && g_cont.body_id[i] == 0u) cont_cnt++;
     }
     if (cont_cnt > 0u) {
         uint32_t chdr[2] = { VF_TAG_CONT, 0u };
@@ -66,7 +66,7 @@ void vf_stone_save(void) {
         fwrite(&cont_cnt, sizeof(uint32_t), 1u, f);
         for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) {
             const vf_container_t *c = &g_cont.hdrs[i];
-            if (!(c->flags & VF_CONT_F_USED)) continue;
+            if (!(c->flags & VF_CONT_F_USED) || g_cont.body_id[i] != 0u) continue;
             vf_save_cont_rec_t rec;
             memset(&rec, 0, sizeof(rec));
             rec.old_id     = (uint16_t)i;
@@ -111,10 +111,10 @@ void vf_stone_save(void) {
         }
     }
 
-    /* Chunk 6: RDST (8A/8B Redstone node state: param/conn_mask/mirror/state/prev_clk/drum_id) */
+    /* Chunk 6: RDST (world 0 redstone nodes only; ship nodes saved in BRST) */
     uint32_t rs_cnt = 0u;
     for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
-        if (g_rs.used[i]) rs_cnt++;
+        if (g_rs.used[i] && g_rs.body_id[i] == 0u) rs_cnt++;
     }
     if (rs_cnt > 0u) {
         uint32_t rlen = (uint32_t)(sizeof(uint32_t) + rs_cnt * sizeof(vf_save_rdst_rec_t));
@@ -122,7 +122,7 @@ void vf_stone_save(void) {
         fwrite(rhdr, sizeof(uint32_t), 2u, f);
         fwrite(&rs_cnt, sizeof(uint32_t), 1u, f);
         for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
-            if (!g_rs.used[i]) continue;
+            if (!g_rs.used[i] || g_rs.body_id[i] != 0u) continue;
             vf_save_rdst_rec_t rec;
             rec.wx        = g_rs.wx[i];
             rec.wy        = g_rs.wy[i];
@@ -153,10 +153,10 @@ void vf_stone_save(void) {
         fwrite(&g_bb_drums, sizeof(g_bb_drums), 1u, f);
     }
 
-    /* Chunk 8: FLUD (7/20 per-section fluid_lvl RLE: uint16_t pair = (run8 << 8) | fval8) */
+    /* Chunk 8: FLUD (world 0 fluid_lvl RLE: uint16_t pair = (run8 << 8) | fval8) */
     uint32_t flud_secs = 0u;
     for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
-        if (!g_secs[i].fluid_lvl) continue;
+        if (g_secs[i].body_id != 0u || !g_secs[i].fluid_lvl) continue;
         int any = 0;
         for (uint32_t k = 0u; k < 4096u; ++k) {
             if (g_secs[i].fluid_lvl[k] != 0u) { any = 1; break; }
@@ -172,7 +172,7 @@ void vf_stone_save(void) {
         uint16_t frle[4096];
         for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
             const uint8_t *fl = g_secs[i].fluid_lvl;
-            if (!fl) continue;
+            if (g_secs[i].body_id != 0u || !fl) continue;
             int any = 0;
             for (uint32_t k = 0u; k < 4096u; ++k) if (fl[k] != 0u) { any = 1; break; }
             if (!any) continue;
@@ -210,6 +210,9 @@ void vf_stone_save(void) {
         fwrite(&next_alloc32, sizeof(uint32_t), 1u, f);
     }
 
+    /* Chunks 10..14: 6-DOF Subspace Bodies (BODY/BSEC/BRST/CPLR/BCNT) */
+    vf_save_bodies_v3(f);
+
     /* Sentinel: END! */
     vf_tlv_write_chunk(f, VF_TAG_END, NULL, 0u);
 
@@ -224,4 +227,3 @@ void vf_stone_save(void) {
            mod_cnt, cont_cnt, bag_cnt, rs_cnt, bb_used, flud_secs, tool_used, g_save_path);
     fflush(stdout);
 }
-

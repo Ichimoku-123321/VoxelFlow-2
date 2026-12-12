@@ -78,13 +78,10 @@ static void coupler_release(uint32_t c) {
     uint16_t ba = g_couplers.body_a[c];
     uint16_t bb = g_couplers.body_b[c];
     g_couplers.used[c] = 0u;
-    if (bb == 0u) {
-        if (ba > 0u && ba < VF_BODY_MAX && !body_has_other_lock(ba, c))
-            g_bodies.flags[ba] &= (uint8_t)~VF_BODY_F_COUPLED;
-    } else {
-        if (bb < VF_BODY_MAX && !body_has_other_lock(bb, c))
-            g_bodies.flags[bb] &= (uint8_t)~VF_BODY_F_COUPLED;
-    }
+    if (ba > 0u && ba < VF_BODY_MAX && !body_has_other_lock(ba, c))
+        g_bodies.flags[ba] &= (uint8_t)~VF_BODY_F_COUPLED;
+    if (bb > 0u && bb < VF_BODY_MAX && !body_has_other_lock(bb, c))
+        g_bodies.flags[bb] &= (uint8_t)~VF_BODY_F_COUPLED;
 }
 
 static void coupler_spawn_bridges(uint32_t c, uint16_t nid_a, uint16_t ba, uint16_t bb) {
@@ -287,5 +284,60 @@ void vf_subspace_apply_coupled_bodies(void) {
         memset(g_bodies.vel[bb], 0, 12u);
         memset(g_bodies.ang_vel[bb], 0, 12u);
         vf_body_carry_player(bb, g_bodies.prev_pos[bb], g_bodies.prev_quat[bb]);
+    }
+}
+
+uint32_t vf_coupler_export(vf_coupler_save_rec_t *out, uint32_t cap) {
+    uint32_t n = 0u;
+    for (uint32_t c = 0u; c < VF_COUPLER_MAX && n < cap; ++c) {
+        if (!g_couplers.used[c]) continue;
+        uint16_t na = g_couplers.nid_a[c], nb = g_couplers.nid_b[c];
+        if (na >= VF_RS_MAX_NODES || !g_rs.used[na]) continue;
+        vf_coupler_save_rec_t r;
+        memset(&r, 0, sizeof(r));
+        r.ba = g_couplers.body_a[c];
+        r.bb = g_couplers.body_b[c];
+        r.ax = g_rs.wx[na]; r.ay = g_rs.wy[na]; r.az = g_rs.wz[na];
+        r.mode = (uint8_t)(g_rs.param[na] & 1u);
+        if (nb < VF_RS_MAX_NODES && g_rs.used[nb]) {
+            r.has_b = 1u;
+            r.bx = g_rs.wx[nb]; r.by = g_rs.wy[nb]; r.bz = g_rs.wz[nb];
+        }
+        memcpy(r.rel_pos, g_couplers.rel_pos[c], sizeof(r.rel_pos));
+        memcpy(r.rel_quat, g_couplers.rel_quat[c], sizeof(r.rel_quat));
+        out[n++] = r;
+    }
+    return n;
+}
+
+void vf_coupler_import(const vf_coupler_save_rec_t *recs, uint32_t count) {
+    vf_subspace_coupler_init();
+    for (uint32_t i = 0u; i < count && i < VF_COUPLER_MAX; ++i) {
+        const vf_coupler_save_rec_t *r = &recs[i];
+        if (r->ba == 0u || r->ba >= VF_BODY_MAX || !g_bodies.used[r->ba]) continue;
+        uint16_t na = vf_rs_find(&g_rs, r->ba, r->ax, r->ay, r->az);
+        if (na == VF_RS_NONE) continue;
+        uint16_t nb = VF_RS_NONE;
+        if (r->has_b) {
+            if (r->bb >= VF_BODY_MAX || (r->bb > 0u && !g_bodies.used[r->bb])) continue;
+            nb = vf_rs_find(&g_rs, r->bb, r->bx, r->by, r->bz);
+            if (nb == VF_RS_NONE) continue;
+        }
+        uint32_t c = VF_COUPLER_MAX;
+        for (uint32_t k = 0u; k < VF_COUPLER_MAX; ++k) {
+            if (!g_couplers.used[k]) { c = k; break; }
+        }
+        if (c == VF_COUPLER_MAX) break;
+        g_couplers.used[c]   = 1u;
+        g_couplers.nid_a[c]  = na;
+        g_couplers.nid_b[c]  = nb;
+        g_couplers.body_a[c] = r->ba;
+        g_couplers.body_b[c] = r->bb;
+        g_couplers.br_cnt[c] = 0u;
+        memcpy(g_couplers.rel_pos[c], r->rel_pos, sizeof(r->rel_pos));
+        memcpy(g_couplers.rel_quat[c], r->rel_quat, sizeof(r->rel_quat));
+        if (r->bb > 0u) g_bodies.flags[r->bb] |= VF_BODY_F_COUPLED;
+        else            g_bodies.flags[r->ba] |= VF_BODY_F_COUPLED;
+        coupler_spawn_bridges(c, na, r->ba, r->bb);
     }
 }

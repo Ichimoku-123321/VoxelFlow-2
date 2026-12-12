@@ -392,6 +392,30 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
         {
             float obox[8 * 8];
             uint32_t ocnt = 0u;
+            if (g_hit_body_id > 0u && g_hit_body_id < VF_BODY_MAX) {
+                const vf_vk_body_xform_t *xf = &body_xforms[g_hit_body_id];
+                vf_subbox_t sb[5];
+                uint32_t nb = vf_body_get_block_boxes(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z, sb, 0);
+                if (nb == 0u) { sb[0] = (vf_subbox_t){ 0, 0, 0, 16, 16, 16 }; nb = 1u; }
+                for (uint32_t bi = 0u; bi < nb && ocnt < 8u; ++bi) {
+                    float bx0 = (float)g_hit_x + (float)sb[bi].x0 * 0.0625f, bx1 = (float)g_hit_x + (float)sb[bi].x1 * 0.0625f;
+                    float by0 = (float)g_hit_y + (float)sb[bi].y0 * 0.0625f, by1 = (float)g_hit_y + (float)sb[bi].y1 * 0.0625f;
+                    float bz0 = (float)g_hit_z + (float)sb[bi].z0 * 0.0625f, bz1 = (float)g_hit_z + (float)sb[bi].z1 * 0.0625f;
+                    float mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+                    for (int ci = 0; ci < 8; ++ci) {
+                        float lc[3] = { (ci & 1) ? bx1 : bx0, ((ci >> 1) & 1) ? by1 : by0, ((ci >> 2) & 1) ? bz1 : bz0 };
+                        float wc[3];
+                        vf_quat_rot_vec3(wc, xf->quat, lc);
+                        wc[0] += xf->pos_scale[0]; wc[1] += xf->pos_scale[1]; wc[2] += xf->pos_scale[2];
+                        for (int k = 0; k < 3; ++k) { if (wc[k] < mn[k]) { mn[k] = wc[k]; } if (wc[k] > mx[k]) { mx[k] = wc[k]; } }
+                    }
+                    float *dst = obox + (size_t)ocnt * 8u;
+                    dst[0] = mn[0]; dst[1] = mn[1]; dst[2] = mn[2]; dst[3] = 0.0f;
+                    dst[4] = mx[0] - mn[0]; dst[5] = mx[1] - mn[1]; dst[6] = mx[2] - mn[2]; dst[7] = 0.0f;
+                    ocnt++;
+                }
+                vf_vk_draw_outline_boxes(vp, cam, obox, ocnt);
+            } else {
             uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
             uint16_t hbid  = VF_CELL_ID(hcell);
             if (is_rs_block(hbid) && !VF_RS_RT_SPECS[hbid - g_rs_rt_start].is_cube &&
@@ -441,6 +465,7 @@ void vf_stone_draw(int fb_w, int fb_h, float yaw_deg, float pitch_deg, int rende
                 ocnt = 1u;
             }
             vf_vk_draw_outline_boxes(vp, cam, obox, ocnt);
+            }
         }
     }
     { static int s_d = 0; if (!s_d) { s_d = 1; printf("[VoxelFlow][World] stone_draw finished!\n"); fflush(stdout); } }

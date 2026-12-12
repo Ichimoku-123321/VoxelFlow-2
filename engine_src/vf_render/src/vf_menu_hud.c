@@ -1,4 +1,6 @@
 #include "vf_menu_internal.h"
+#include "vf_world_internal.h"
+#include "vf_subspace.h"
 
 void vf_menu_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, int sections, int gl_ok, int sel_slot) {
     if (fb_w <= 0 || fb_h <= 0) return;
@@ -105,14 +107,29 @@ void vf_menu_draw_hud(int fb_w, int fb_h, int fps, float x, float y, float z, in
     }
 
     {
+        float badge_y = hy - 48.0f * sc;
         char rs_hud[160];
         if (vf_stone_get_look_rs_hud(rs_hud, (int)sizeof(rs_hud))) {
             float rw = (float)menu_utf8_len(rs_hud) * 6.0f * 1.45f * sc;
             float rx = cx - rw * 0.5f;
-            float ry = hy - 48.0f * sc;
-            vf_ui_rect(VF_UI_LAYER_HUD, rx - 10.0f * sc, ry - 4.0f * sc, rw + 20.0f * sc, 22.0f * sc,
+            vf_ui_rect(VF_UI_LAYER_HUD, rx - 10.0f * sc, badge_y - 4.0f * sc, rw + 20.0f * sc, 22.0f * sc,
                        vf_ui_rgba(16, 18, 24, 195), vf_ui_rgba(195, 72, 48, 220), 4.0f * sc, 1.0f);
-            vf_ui_text(VF_UI_LAYER_HUD, rx, ry, 1.45f * sc, vf_ui_rgba(245, 220, 125, 255), rs_hud);
+            vf_ui_text(VF_UI_LAYER_HUD, rx, badge_y, 1.45f * sc, vf_ui_rgba(245, 220, 125, 255), rs_hud);
+            badge_y -= 26.0f * sc;
+        }
+        if (g_hit_valid && g_hit_body_id > 0u && g_hit_body_id < VF_BODY_MAX &&
+            (g_bodies.flags[g_hit_body_id] & VF_BODY_F_ACTIVE)) {
+            uint8_t bf = g_bodies.flags[g_hit_body_id];
+            const char *st = (bf & VF_BODY_F_DRYDOCK) ? "DRYDOCK"
+                           : (bf & VF_BODY_F_LOCKED)  ? "LOCKED"
+                           : (bf & VF_BODY_F_COUPLED) ? "COUPLED" : "FREE";
+            char bhud[64];
+            snprintf(bhud, sizeof(bhud), "BODY #%u [%s]", (unsigned)g_hit_body_id, st);
+            float bw = (float)menu_utf8_len(bhud) * 6.0f * 1.45f * sc;
+            float bx = cx - bw * 0.5f;
+            vf_ui_rect(VF_UI_LAYER_HUD, bx - 10.0f * sc, badge_y - 4.0f * sc, bw + 20.0f * sc, 22.0f * sc,
+                       vf_ui_rgba(18, 18, 20, 215), vf_ui_rgba(212, 175, 55, 235), 0.0f, 1.5f);
+            vf_ui_text(VF_UI_LAYER_HUD, bx, badge_y, 1.45f * sc, vf_ui_rgba(212, 175, 55, 255), bhud);
         }
     }
 

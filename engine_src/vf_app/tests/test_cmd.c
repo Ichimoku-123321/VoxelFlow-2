@@ -59,7 +59,7 @@ static void write_scenario_vf(const char *path) {
 }
 
 int main(void) {
-    _Static_assert(sizeof(vf_cmd_t) == 32u, "vf_cmd_t size check");
+    _Static_assert(sizeof(vf_cmd_t) == 64u, "vf_cmd_t size check");
 
     vf_stone_init(1u, 2u, 3u, NULL);
     vf_cmd_reset_stats();

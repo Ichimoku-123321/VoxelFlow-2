@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <math.h>
 #include <string.h>
+#include "vf_shape.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -208,6 +209,25 @@ void     vf_body_recompute_bounds(uint16_t bid, int32_t lx, int32_t ly, int32_t 
 void     vf_body_step_all(float dt);
 void     vf_quat_to_euler_yxz(const float q[4], float *out_yaw, float *out_pitch, float *out_roll);
 void     vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]);
+typedef struct vf_coupler_save_rec {
+    uint16_t ba, bb;
+    uint8_t  has_b, mode, _pad[2];
+    int32_t  ax, ay, az;
+    int32_t  bx, by, bz;
+    float    rel_pos[3];
+    float    rel_quat[4];
+} vf_coupler_save_rec_t;
+_Static_assert(sizeof(vf_coupler_save_rec_t) == 60u, "vf_coupler_save_rec_t must be 60B");
+
+uint32_t vf_body_get_block_boxes(uint16_t bid, int32_t bx, int32_t by, int32_t bz,
+                                 vf_subbox_t out_boxes[5], int for_collision);
+int      vf_body_raycast_all(const float cam[3], const float dir[3], float max_dist,
+                             uint16_t *out_bid, int32_t *out_x, int32_t *out_y, int32_t *out_z,
+                             int32_t *out_nx, int32_t *out_ny, int32_t *out_nz, float *out_t,
+                             float *out_fx, float *out_fy, float *out_fz);
+void     vf_body_collide_and_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]);
+void     vf_body_collide_world(uint16_t bid);
+void     vf_body_recompute_bounds_mass(uint16_t bid);
 void     vf_subspace_step_joints(float dt);
 void     vf_subspace_step_imu(void);
 void     vf_subspace_aero_init(void);
@@ -223,6 +243,8 @@ void     vf_subspace_aero_eval_propellers(uint32_t n,
 void     vf_subspace_coupler_init(void);
 void     vf_subspace_step_couplers(void);
 void     vf_subspace_apply_coupled_bodies(void);
+uint32_t vf_coupler_export(vf_coupler_save_rec_t *out, uint32_t cap);
+void     vf_coupler_import(const vf_coupler_save_rec_t *recs, uint32_t count);
 void     vf_body_build_render_xforms(vf_vk_body_xform_t *out64, float alpha);
 
 #ifdef __cplusplus

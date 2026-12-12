@@ -392,7 +392,7 @@ void vf_stone_drum_ui_action(int drum_idx, int action, int arg0, int arg1) {
 
 int vf_stone_get_look_rs_hud(char *out_buf, int cap) {
     if (!out_buf || cap <= 1 || !g_hit_valid) { if (out_buf && cap > 0) out_buf[0] = '\0'; return 0; }
-    uint16_t rid = vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z);
+    uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
     if (rid == VF_RS_NONE) { out_buf[0] = '\0'; return 0; }
     static const char *DIR4[4] = { "N", "S", "E", "W" };
     static const char *ALU8[8] = { "ADD+", "SUB-", "AND&", "OR|", "XOR^", "SHL<", "SHR>", "CMP=" };

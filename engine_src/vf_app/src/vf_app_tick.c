@@ -9,15 +9,19 @@ static void vf_pin_player_to_helm(uint16_t hid) {
     float ly = (float)g_rs.wy[hid] + 1.0f;
     float lz = (float)g_rs.wz[hid] + 0.5f;
     if (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]) {
-        float loc[3] = { lx, ly, lz }, rw[3];
+        float loc[3] = { lx, ly, lz }, rw[3], prw[3];
         vf_quat_rot_vec3(rw, g_bodies.quat[bid], loc);
+        vf_quat_rot_vec3(prw, g_bodies.prev_quat[bid], loc);
         g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + rw[0];
         g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + rw[1];
         g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + rw[2];
+        g_phys.tiles[0].prev_px[0] = g_bodies.prev_pos[bid][0] + prw[0];
+        g_phys.tiles[0].prev_py[0] = g_bodies.prev_pos[bid][1] + prw[1];
+        g_phys.tiles[0].prev_pz[0] = g_bodies.prev_pos[bid][2] + prw[2];
     } else {
-        g_phys.tiles[0].px[0] = lx;
-        g_phys.tiles[0].py[0] = ly;
-        g_phys.tiles[0].pz[0] = lz;
+        g_phys.tiles[0].px[0] = g_phys.tiles[0].prev_px[0] = lx;
+        g_phys.tiles[0].py[0] = g_phys.tiles[0].prev_py[0] = ly;
+        g_phys.tiles[0].pz[0] = g_phys.tiles[0].prev_pz[0] = lz;
     }
     g_phys.tiles[0].vx[0] = 0.0f;
     g_phys.tiles[0].vy[0] = 0.0f;
@@ -35,12 +39,21 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
     float dx = -sinf(yr) * cp, dy = -sinf(pr), dz = cosf(yr) * cp;
 
     g_hit_valid = 0;
+    g_hit_body_id = 0u;
     int holding_empty_bucket = (g_selected >= 0 && g_selected < 9 && g_inv[g_selected].count > 0 &&
                                 g_bucket_empty_id > 0u && g_inv[g_selected].item_id == g_bucket_empty_id);
     int32_t prev_x = INT32_MIN, prev_y = INT32_MIN, prev_z = INT32_MIN;
     const float MAX_DIST = 8.0f;
+    float dir[3] = { dx, dy, dz };
+    uint16_t b_bid = 0u;
+    int32_t b_hx = 0, b_hy = 0, b_hz = 0, b_nx = 0, b_ny = 0, b_nz = 0;
+    float b_t = MAX_DIST, b_fx = 0.5f, b_fy = 0.5f, b_fz = 0.5f;
+    int b_hit = vf_body_raycast_all(cam, dir, MAX_DIST, &b_bid, &b_hx, &b_hy, &b_hz,
+                                    &b_nx, &b_ny, &b_nz, &b_t, &b_fx, &b_fy, &b_fz);
+    float limit_t = b_hit ? b_t : MAX_DIST;
     for (int step = 0; step <= 320; ++step) {
         float t = (float)step * 0.025f;
+        if (t > limit_t) break;
         int32_t bx = (int32_t)floorf(cam[0] + dx * t);
         int32_t by = (int32_t)floorf(cam[1] + dy * t);
         int32_t bz = (int32_t)floorf(cam[2] + dz * t);
@@ -131,6 +144,12 @@ static void update_raycast(float yaw_deg, float pitch_deg) {
         }
         prev_x = bx; prev_y = by; prev_z = bz;
     }
+    if (b_hit) {
+        g_hit_valid = 1; g_hit_body_id = b_bid;
+        g_hit_x = b_hx; g_hit_y = b_hy; g_hit_z = b_hz;
+        g_hit_nx = b_nx; g_hit_ny = b_ny; g_hit_nz = b_nz;
+        g_hit_fx = b_fx; g_hit_fy = b_fy; g_hit_fz = b_fz;
+    }
 }
 
 
@@ -204,6 +223,8 @@ void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int dow
                 g_helm_lmb = 0u;
             }
         }
+        if (seated) g_phys.tiles[0].flags[0] |= VF_BODY_FLAG_SEATED;
+        else        g_phys.tiles[0].flags[0] &= ~VF_BODY_FLAG_SEATED;
         if (!seated) {
             g_phys.tiles[0].vx[0] = mx * spd;
             g_phys.tiles[0].vz[0] = mz * spd;
@@ -227,7 +248,7 @@ void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int dow
         if (seated) vf_pin_player_to_helm(g_seated_helm_nid);
 
         /* Shift-sneak edge clamp checked against real sub-boxes (not occ_mask!) */
-        if (sneaking && was_grounded && !jump_up) {
+        if (!seated && sneaking && was_grounded && !jump_up) {
             float cur_px = g_phys.tiles[0].px[0], cur_py = g_phys.tiles[0].py[0], cur_pz = g_phys.tiles[0].pz[0];
             float phw = g_phys.tiles[0].half_w[0];
             if (!world_box_collides_shape(cur_px, pre_py - 0.35f, pre_pz, phw, 0.36f, NULL, NULL)) {

@@ -200,7 +200,9 @@ uint16_t vf_body_detach_from_anchor(int32_t ax, int32_t ay, int32_t az) {
             int32_t lx = s_bfs_q[i].x - ax, ly = s_bfs_q[i].y - ay, lz = s_bfs_q[i].z - az;
             vf_cont_hash_remove(&g_cont, ock);
             g_cont.wx[cid] = lx; g_cont.wy[cid] = ly; g_cont.wz[cid] = lz;
-            uint64_t nck = pack_blk_key(lx, ly, lz) ^ ((uint64_t)bid * 0x9e3779b97f4a7c15ULL);
+            g_cont.body_id[cid] = bid;
+            uint64_t nck = vf_cont_pack_key(bid, lx, ly, lz);
+            g_cont.hdrs[cid].key = nck;
             vf_cont_hash_insert(&g_cont, nck, cid);
         }
         set_block_world(s_bfs_q[i].x, s_bfs_q[i].y, s_bfs_q[i].z, VF_ST_AIR);
@@ -282,29 +284,6 @@ int vf_body_set_rot_euler(uint16_t bid, float yaw_deg, float pitch_deg, float ro
     return 0;
 }
 
-void vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]) {
-    float rel[3] = { g_phys.tiles[0].px[0] - prev_p[0],
-                     g_phys.tiles[0].py[0] - prev_p[1],
-                     g_phys.tiles[0].pz[0] - prev_p[2] };
-    float loc[3];
-    vf_quat_inv_rot_vec3(loc, prev_q, rel);
-
-    float minx = (float)g_bodies.min_b[bid][0] - 0.35f;
-    float maxx = (float)g_bodies.max_b[bid][0] + 1.35f;
-    float maxy = (float)g_bodies.max_b[bid][1] + 1.0f;
-    float minz = (float)g_bodies.min_b[bid][2] - 0.35f;
-    float maxz = (float)g_bodies.max_b[bid][2] + 1.35f;
-    if (loc[0] >= minx && loc[0] <= maxx && loc[2] >= minz && loc[2] <= maxz &&
-        loc[1] >= maxy - 0.30f && loc[1] <= maxy + 0.25f) {
-        float new_rel[3];
-        vf_quat_rot_vec3(new_rel, g_bodies.quat[bid], loc);
-        g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + new_rel[0];
-        g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + new_rel[1];
-        g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + new_rel[2];
-        g_phys.tiles[0].flags[0] |= VF_PHYS_FLAG_ONGROUND;
-    }
-}
-
 void vf_body_step_all(float dt) {
     /* 1. Save previous transforms & evaluate free / drydock / locked root bodies */
     for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
@@ -334,6 +313,7 @@ void vf_body_step_all(float dt) {
             float q_level[4];
             vf_quat_from_euler(q_level, yaw, 0.0f, 0.0f);
             vf_quat_nlerp(g_bodies.quat[i], g_bodies.quat[i], q_level, 0.12f);
+            vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
             continue;
         }
         if (g_bodies.flags[i] & (VF_BODY_F_LOCKED | VF_BODY_F_COUPLED)) {
@@ -341,6 +321,7 @@ void vf_body_step_all(float dt) {
             memset(g_bodies.ang_vel[i], 0, 12u);
             memset(g_bodies.force_acc[i], 0, 12u);
             memset(g_bodies.torque_acc[i], 0, 12u);
+            vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
             continue;
         }
 
@@ -393,7 +374,10 @@ void vf_body_step_all(float dt) {
             memcpy(g_bodies.quat[i], nq, 16u);
         }
 
-        /* Ground plane y = 0 elastic damping across all 8 corners of local AABB */
+        /* Voxel-accurate collision with static world 0 terrain */
+        vf_body_collide_world(i);
+
+        /* Ground plane y = 0 hard floor safety guard */
         float min_wy = 1e9f;
         for (int c = 0; c < 8; ++c) {
             float lc[3] = {
@@ -413,7 +397,7 @@ void vf_body_step_all(float dt) {
             g_bodies.vel[i][0] *= 0.88f; g_bodies.vel[i][2] *= 0.88f;
             g_bodies.ang_vel[i][0] *= 0.85f; g_bodies.ang_vel[i][1] *= 0.85f; g_bodies.ang_vel[i][2] *= 0.85f;
         }
-        vf_body_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+        vf_body_collide_and_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
     }
 
     /* 2. Follow transforms for body-to-body coupled craft */

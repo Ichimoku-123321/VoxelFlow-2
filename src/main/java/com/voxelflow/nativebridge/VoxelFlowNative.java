@@ -171,7 +171,57 @@ public final class VoxelFlowNative {
     private static final MethodHandle MH_INV_LOAD = downcall("vf_inv_load",
             FunctionDescriptor.of(C_INT, C_PTR));
 
+    /* --- In-Game Console (8D-3 / 8D-3.1) --- */
+    private static final MethodHandle MH_CONSOLE_IS_OPEN = downcall("vf_console_is_open",
+            FunctionDescriptor.of(C_INT));
+    private static final MethodHandle MH_CONSOLE_TOGGLE = downcall("vf_console_toggle",
+            FunctionDescriptor.ofVoid(C_INT, ValueLayout.JAVA_BYTE));
+    private static final MethodHandle MH_CONSOLE_INPUT_EVENT = downcall("vf_console_input_event",
+            FunctionDescriptor.ofVoid(C_INT, C_INT, C_INT));
+    private static final MethodHandle MH_MENU_DRAW_CONSOLE = downcall("vf_menu_draw_console",
+            FunctionDescriptor.ofVoid(C_INT, C_INT));
+    private static final MethodHandle MH_CONSOLE_COPY_SELECTION = downcall("vf_console_copy_selection",
+            FunctionDescriptor.of(C_INT, C_PTR, C_INT, C_INT));
+    private static final MethodHandle MH_CONSOLE_PASTE_TEXT = downcall("vf_console_paste_text",
+            FunctionDescriptor.ofVoid(C_PTR));
+
     private VoxelFlowNative() {}
+
+    public static boolean consoleIsOpen() {
+        try { return ((int) MH_CONSOLE_IS_OPEN.invokeExact()) != 0; }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    public static void consoleToggle(int open, byte prefixChar) {
+        try { MH_CONSOLE_TOGGLE.invokeExact(open, prefixChar); }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    public static void consoleInputEvent(int kind, int keyOrCodepoint, int mods) {
+        try { MH_CONSOLE_INPUT_EVENT.invokeExact(kind, keyOrCodepoint, mods); }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    public static void menuDrawConsole(int fbW, int fbH) {
+        try { MH_MENU_DRAW_CONSOLE.invokeExact(fbW, fbH); }
+        catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    public static String consoleCopySelection(boolean cut) {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment buf = a.allocate(512);
+            int n = (int) MH_CONSOLE_COPY_SELECTION.invokeExact(buf, 512, cut ? 1 : 0);
+            if (n <= 0) return "";
+            return buf.getString(0);
+        } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
+    public static void consolePasteText(String utf8Str) {
+        if (utf8Str == null || utf8Str.isEmpty()) return;
+        try (Arena a = Arena.ofConfined()) {
+            MH_CONSOLE_PASTE_TEXT.invokeExact(a.allocateFrom(utf8Str));
+        } catch (Throwable t) { throw new RuntimeException(t); }
+    }
 
     public static int vkInit(long sdlWinPtr, int fbW, int fbH) {
         try { return (int) MH_VK_INIT.invokeExact(sdlWinPtr, fbW, fbH); }

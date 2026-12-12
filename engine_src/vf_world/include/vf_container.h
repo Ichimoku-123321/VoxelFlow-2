@@ -90,6 +90,7 @@ typedef struct vf_cont_pool {
     int32_t              wx[VF_CONT_MAX];
     int32_t              wy[VF_CONT_MAX];
     int32_t              wz[VF_CONT_MAX];
+    uint16_t             body_id[VF_CONT_MAX];
     uint16_t             free_hdr[VF_CONT_MAX];
     uint16_t             free_hdr_top;
 
@@ -125,6 +126,7 @@ typedef struct vf_cont_pool {
     uint8_t              open_type;
     uint16_t             open_cont_id;
     int32_t              open_wx, open_wy, open_wz;
+    uint16_t             open_body_id;
     vf_inv_slot_t        temp_slots[10]; /* Crafting 9+1, Stonecutter 1, Smithing 3, Beacon 1 */
 } vf_cont_pool_t;
 
@@ -316,9 +318,10 @@ static inline uint16_t vf_cont_alloc(vf_cont_pool_t *cp, uint64_t key, int32_t x
     c->type       = type;
     c->slot_count = slot_count;
     c->flags      = (uint8_t)((facing & VF_CONT_F_FACING_MASK) | VF_CONT_F_USED);
-    cp->wx[cid]   = x;
-    cp->wy[cid]   = y;
-    cp->wz[cid]   = z;
+    cp->wx[cid]      = x;
+    cp->wy[cid]      = y;
+    cp->wz[cid]      = z;
+    cp->body_id[cid] = 0u;
     vf_cont_rebuild_masks(cp, cid);
     vf_cont_hash_insert(cp, key, cid);
     return cid;
@@ -338,6 +341,7 @@ static inline void vf_cont_free(vf_cont_pool_t *cp, uint16_t cid) {
     else if (c->slot_count == 5u && cp->free5_top < VF_SLAB5_CAP) cp->free5[cp->free5_top++] = c->slot_offset;
     else if (c->slot_count == 3u && cp->free3_top < VF_SLAB3_CAP) cp->free3[cp->free3_top++] = c->slot_offset;
     c->flags = 0u;
+    cp->body_id[cid] = 0u;
     c->partner_id = VF_CONT_NONE;
     c->ticker_idx = VF_CONT_NONE;
     if (cp->free_hdr_top < VF_CONT_MAX) cp->free_hdr[cp->free_hdr_top++] = cid;
@@ -345,6 +349,33 @@ static inline void vf_cont_free(vf_cont_pool_t *cp, uint16_t cid) {
         cp->open_active = 0;
         cp->open_cont_id = VF_CONT_NONE;
     }
+}
+
+
+static inline uint64_t vf_cont_pack_key(uint16_t bid, int32_t x, int32_t y, int32_t z) {
+    uint64_t k = (((uint64_t)(uint32_t)(x + 0x100000) & 0x1FFFFFULL) << 42u)
+               | (((uint64_t)(uint32_t)(y + 0x100000) & 0x1FFFFFULL) << 21u)
+               |  ((uint64_t)(uint32_t)(z + 0x100000) & 0x1FFFFFULL);
+    return bid ? (k ^ ((uint64_t)bid * 0x9e3779b97f4a7c15ULL)) : k;
+}
+
+static inline uint16_t vf_cont_find_body(const vf_cont_pool_t *cp, uint16_t bid,
+                                         int32_t x, int32_t y, int32_t z) {
+    return vf_cont_hash_find(cp, vf_cont_pack_key(bid, x, y, z));
+}
+
+static inline uint16_t vf_cont_alloc_body(vf_cont_pool_t *cp, uint16_t bid,
+                                          int32_t x, int32_t y, int32_t z,
+                                          uint8_t type, uint8_t slot_count, uint8_t facing) {
+    uint16_t cid = vf_cont_alloc(cp, vf_cont_pack_key(bid, x, y, z), x, y, z, type, slot_count, facing);
+    if (cid < VF_CONT_MAX) cp->body_id[cid] = bid;
+    return cid;
+}
+
+static inline void vf_cont_free_body(vf_cont_pool_t *cp, uint16_t bid,
+                                     int32_t x, int32_t y, int32_t z) {
+    uint16_t cid = vf_cont_find_body(cp, bid, x, y, z);
+    if (cid < VF_CONT_MAX) vf_cont_free(cp, cid);
 }
 
 /* Shulker Bag Pool (1..255; 0 = empty bag) with explicit clone & free */

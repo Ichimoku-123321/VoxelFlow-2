@@ -417,7 +417,7 @@ static void vf_bb_gen_tex16_impl(uint32_t layer, uint8_t rgba[1024], int allow_a
                                  on ? 20u : 15u, 255u);
                 } else if (x == 4 || x == 11) {
                     vf_bb_put_px(rgba, x, y, 130, 136, 145, 255);
-                }
+                } else { vf_bb_put_px(rgba, x, y, 52, 56, 64, 255); }
             }
         }
     } else if (layer == VF_RS8B_TEX_MUX) {

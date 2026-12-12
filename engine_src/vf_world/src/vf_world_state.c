@@ -56,6 +56,7 @@ float         g_mine_prog_ui = 0.0f;
 vf_inv_slot_t g_inv[36];
 vf_inv_slot_t g_inv_cursor;
 int           g_hit_valid = 0;
+uint16_t      g_hit_body_id = 0u;
 int32_t       g_hit_x = 0, g_hit_y = 0, g_hit_z = 0;
 int32_t       g_hit_nx = 0, g_hit_ny = 0, g_hit_nz = 0;
 float         g_hit_fx = 0.0f, g_hit_fy = 0.0f, g_hit_fz = 0.0f;

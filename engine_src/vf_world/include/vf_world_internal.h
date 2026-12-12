@@ -316,7 +316,7 @@ extern int                       g_creative_mode;
 extern float                     g_mine_prog_ui;
 extern vf_inv_slot_t             g_inv[36];
 extern vf_inv_slot_t             g_inv_cursor;
-extern int                       g_hit_valid;
+extern int                       g_hit_valid; extern uint16_t g_hit_body_id;
 extern int32_t                   g_hit_x, g_hit_y, g_hit_z;
 extern int32_t                   g_hit_nx, g_hit_ny, g_hit_nz;
 extern float                     g_hit_fx, g_hit_fy, g_hit_fz;

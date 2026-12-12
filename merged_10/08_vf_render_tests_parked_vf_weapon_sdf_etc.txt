@@ -1,0 +1,4374 @@
+================================================================================
+=== SOURCE BUNDLE: parked__vf_weapon_sdf__include.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_weapon_sdf__include">
+
+<file path="voxelflow/engine_src/parked/vf_weapon_sdf/include/vf_sdf_svo.h">
+#ifndef VF_SDF_SVO_H
+#define VF_SDF_SVO_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * VoxelFlow Surface-Only SDF -> Baked Quads (0 bytes of octree in RAM!)
+ * - 64 x 128 x 16 grid (1 voxel = 1/64 block, 2 blocks tall)
+ * - Hierarchical pruning of BOTH air (d > +half_diag) and core (d < -half_diag)
+ * - Direct boundary quad emission + 64x64 2D inventory icon slice
+ * ============================================================================ */
+
+#define VF_SVO_GRID_X 64u
+#define VF_SVO_GRID_Y 256u
+#define VF_SVO_GRID_Z 32u
+
+typedef struct vf_svo_quad {
+    uint8_t x, y, z;
+    uint8_t w, h;
+    uint8_t face;     /* 0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z */
+    uint8_t material; /* 1..8 pure ore ID */
+    uint8_t shade;    /* 0..255 baked shade */
+} vf_svo_quad_t;
+
+typedef struct vf_sdf_sword_params {
+    uint16_t ores[7];      /* Iron, Diamond, Netherite, Stone, Silver, Gold, Lapis */
+    float    length_scale; /* 0.6 .. 1.3 (1.0 = ~2 blocks) */
+    float    width_scale;  /* 0.7 .. 1.5 */
+    float    guard_scale;  /* 0.6 .. 1.6 */
+    float    curve;        /* 0.0 .. 0.35 */
+    float    fuller_depth; /* 0.0 .. 1.0 */
+    uint32_t seed;
+} vf_sdf_sword_params_t;
+
+/* Surface-only octree traversal: emits boundary quads + 64x64 RGBA icon with ZERO tree retained in RAM */
+uint32_t vf_sdf_bake_weapon_surface(uint8_t weapon_class, const vf_sdf_sword_params_t *p,
+                                    vf_svo_quad_t *out_quads, uint32_t max_quads,
+                                    uint32_t *out_icon_64x64);
+
+uint32_t vf_sdf_bake_sword_surface(const vf_sdf_sword_params_t *p,
+                                   vf_svo_quad_t *out_quads, uint32_t max_quads,
+                                   uint32_t *out_icon_64x64);
+
+/* Pure ore RGBA8888 palette (1..8) */
+uint32_t vf_ore_palette_rgba(uint8_t material, uint8_t shade);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VF_SDF_SVO_H */
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: parked__vf_weapon_sdf__src.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_weapon_sdf__src">
+
+<file path="voxelflow/engine_src/parked/vf_weapon_sdf/src/vf_sdf_svo.c">
+#include "vf_sdf_svo.h"
+#include <math.h>
+#include <string.h>
+
+/* Pure non-mixed ore base colors (0xAABBGGRR little-endian RGBA) */
+static const uint32_t VF_ORE_COLORS[10] = {
+    0x00000000u, /* 0: Empty */
+    0xFF9EA5B0u, /* 1: Iron (cool steel) */
+    0xFFF0D850u, /* 2: Diamond (cyan-blue crystal edge) */
+    0xFF3A3442u, /* 3: Netherite (dark obsidian-graphite) */
+    0xFF7A7E84u, /* 4: Stone (matte slate) */
+    0xFFF4F6FAu, /* 5: Silver (bright moon-white) */
+    0xFF38C4F5u, /* 6: Gold (warm rich gold) */
+    0xFFD8581Eu, /* 7: Lapis (deep royal blue) */
+    0xFF28201Cu, /* 8: Hilt grip core */
+    0xFF82004Bu  /* 9: Pure Indigo center pixel (#4B0082) */
+};
+
+uint32_t vf_ore_palette_rgba(uint8_t material, uint8_t shade) {
+    if (material > 9u) material = 1u;
+    uint32_t c = VF_ORE_COLORS[material];
+    if (c == 0u) return 0u;
+    uint32_t r = (c & 0xFFu);
+    uint32_t g = (c >> 8) & 0xFFu;
+    uint32_t b = (c >> 16) & 0xFFu;
+    uint32_t s = (uint32_t)shade;
+    r = (r * s) >> 8;
+    g = (g * s) >> 8;
+    b = (b * s) >> 8;
+    return 0xFF000000u | (b << 16) | (g << 8) | r;
+}
+
+static inline float sd_box(float px, float py, float pz, float bx, float by, float bz) {
+    float dx = fabsf(px) - bx;
+    float dy = fabsf(py) - by;
+    float dz = fabsf(pz) - bz;
+    float ox = fmaxf(dx, 0.0f), oy = fmaxf(dy, 0.0f), oz = fmaxf(dz, 0.0f);
+    return sqrtf(ox * ox + oy * oy + oz * oz) + fminf(fmaxf(dx, fmaxf(dy, dz)), 0.0f);
+}
+
+static inline float smin(float a, float b, float k) {
+    float h = fmaxf(k - fabsf(a - b), 0.0f) / k;
+    return fminf(a, b) - h * h * k * 0.25f;
+}
+
+static inline uint32_t hash3(int32_t x, int32_t y, int32_t z, uint32_t seed) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)z * 2147483647u + seed;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+
+typedef struct sdf_eval_res {
+    float   dist;
+    uint8_t material;
+    uint8_t shade;
+} sdf_eval_res_t;
+
+static sdf_eval_res_t eval_sword_sdf(float vx, float vy, float vz,
+                                     const vf_sdf_sword_params_t *p,
+                                     float sum_ores, int need_material)
+{
+    float x = (vx - 31.5f) / 64.0f;
+    float y = vy / 64.0f;
+    float z = (vz - 7.5f) / 64.0f;
+
+    float len   = 1.80f * (p->length_scale > 0.4f ? p->length_scale : 1.0f);
+    float w_mul = (p->width_scale > 0.4f ? p->width_scale : 1.0f);
+    float g_mul = (p->guard_scale > 0.4f ? p->guard_scale : 1.0f);
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    float d_pommel = sqrtf(x * x + (y - 0.10f) * (y - 0.10f) + z * z) - 0.056f;
+    float d_grip   = sd_box(x, y - 0.25f, z, 0.030f, 0.14f, 0.026f);
+
+    float guard_hw = (0.20f + stone_w * 0.09f) * g_mul;
+    float gx = fminf(fabsf(x) / fmaxf(guard_hw, 0.01f), 1.2f);
+    float arc_y = 0.39f + 0.075f * (gx * gx);
+    float boss_bump = 0.022f * expf(-gx * gx * 18.0f);
+    float tip_knob  = (gx > 0.84f && gx <= 1.02f) ? 0.012f : 0.0f;
+    float guard_hh  = 0.020f * (1.0f - 0.50f * fminf(gx, 1.0f)) + boss_bump + tip_knob;
+    float d_guard   = sd_box(x, y - arc_y, z, guard_hw, guard_hh, 0.036f);
+
+    float t_blade = (y - 0.41f) / fmaxf(len - 0.41f, 0.2f);
+    float t_clamp = (t_blade < 0.0f) ? 0.0f : (t_blade > 1.0f ? 1.0f : t_blade);
+    float bx_off  = p->curve * t_clamp * t_clamp;
+    float half_w  = (0.082f + iron_w * 0.042f) * w_mul * (1.0f - 0.88f * powf(t_clamp, 2.3f));
+    float half_t  = 0.028f + neth_w * 0.012f;
+
+    float cx = x - bx_off;
+    float edge_bevel = fabsf(cx) / fmaxf(half_w, 0.012f) + fabsf(z) / fmaxf(half_t, 0.01f);
+    float d_blade_raw = (edge_bevel - 1.0f) * fminf(half_w, half_t);
+    float d_blade_cap = sd_box(cx, y - (0.41f + (len - 0.41f) * 0.5f), z, half_w * 1.15f, (len - 0.41f) * 0.5f, half_t * 1.15f);
+    float d_blade = fmaxf(d_blade_raw, d_blade_cap);
+
+    float fuller_k = fmaxf(p->fuller_depth, diam_w);
+    if (fuller_k > 0.05f && t_blade > 0.06f && t_blade < 0.72f) {
+        float d_fuller = sd_box(cx, y - (0.41f + (len - 0.41f) * 0.39f), fabsf(z) - half_t * 0.85f,
+                                half_w * 0.20f, (len - 0.41f) * 0.31f, 0.015f * fuller_k);
+        d_blade = fmaxf(d_blade, -d_fuller);
+    }
+
+    float d_hilt = smin(d_pommel, d_grip, 0.02f);
+    float d_body = smin(d_guard, d_blade, 0.025f);
+    float d_min  = smin(d_hilt, d_body, 0.018f);
+
+    sdf_eval_res_t res = { d_min, 0, 220 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(205u + (h & 31u));
+
+    if (d_hilt < d_body - 0.008f) {
+        if (d_pommel < d_grip) {
+            if (lapis_w > 0.05f && fabsf(z) > 0.018f) res.material = 7u;
+            else if (gold_w > 0.05f)                  res.material = 6u;
+            else                                      res.material = (neth_w > stone_w) ? 3u : 4u;
+        } else {
+            float spiral = fmodf(vy * 0.45f + vx * 0.25f, 3.0f);
+            if (lapis_w > 0.02f && (spiral < 0.6f + lapis_w * 1.8f)) {
+                res.material = 7u;
+                res.shade = 245u;
+            } else if (gold_w > 0.10f && (vy < 10.0f || vy > 22.0f)) {
+                res.material = 6u;
+            } else {
+                res.material = 8u;
+            }
+        }
+    } else if (d_guard < d_blade + 0.004f && y < 0.47f) {
+        int is_emblem = (gx < 0.16f && fabsf(z) > 0.016f);
+        if (is_emblem && gold_w > 0.03f) {
+            res.material = (lapis_w > 0.08f && fabsf(x) < 0.018f) ? 7u : 6u;
+        } else if (gold_w > 0.04f && (gx > 0.72f || fabsf(y - arc_y) > guard_hh * 0.55f)) {
+            res.material = 6u;
+        } else if (stone_w >= 0.08f) {
+            res.material = 4u;
+        } else {
+            res.material = (neth_w > iron_w) ? 3u : 1u;
+        }
+    } else {
+        float norm_x = fabsf(cx) / fmaxf(half_w, 0.012f);
+        float rib_wave = sinf(t_clamp * 28.0f - norm_x * 6.5f) * 0.16f + sinf(t_clamp * 13.0f + norm_x * 3.0f) * 0.08f;
+        float spine_reach = (0.18f + neth_w * 0.55f) * (1.0f - 0.65f * t_clamp) + rib_wave;
+        float edge_noise = (float)(h & 15u) * 0.006f;
+        int on_edge = (norm_x > (0.76f - diam_w * 0.12f - silv_w * 0.10f - edge_noise)) && (t_clamp < 0.94f);
+
+        if (on_edge && (diam_w > 0.02f || silv_w > 0.02f)) {
+            if (diam_w > 0.02f && silv_w > 0.02f) {
+                res.material = (((h >> 4) & 1023u) < (uint32_t)(diam_w / (diam_w + silv_w) * 1024.0f)) ? 2u : 5u;
+            } else {
+                res.material = (diam_w >= silv_w) ? 2u : 5u;
+            }
+            res.shade = 248u;
+        } else if (neth_w > 0.03f && norm_x < spine_reach && t_clamp < 0.82f) {
+            res.material = 3u;
+        } else if (gold_w > 0.06f && t_clamp < 0.14f && norm_x < 0.45f) {
+            res.material = 6u;
+        } else if (iron_w > 0.02f) {
+            res.material = 1u;
+        } else if (silv_w > 0.05f) {
+            res.material = 5u;
+        } else if (neth_w > 0.05f) {
+            res.material = 3u;
+        } else {
+            res.material = 4u;
+        }
+        if (((int32_t)(vx * 0.7f + vy * 0.3f) & 3) == 0) shade = (uint8_t)(shade - 16u);
+    }
+
+    res.shade = shade;
+    return res;
+}
+
+
+/* Logistic map 2D orbit: x_{n+1} = r * x_n * (1 - x_n) without discontinuous fmod jumps */
+static inline float logistic_orbit_pattern(float ax, float ay, float r2d, float r_base, int iters) {
+    float ang = atan2f(ay, ax);
+    /* Continuous initial seed in (0.05..0.95) with 4-fold & 8-fold symmetry */
+    float x = 0.5f + 0.42f * cosf(ang * 4.0f) * cosf(r2d * 14.0f);
+    /* r sweeps smoothly across Feigenbaum chaos window from center to rim */
+    float r = r_base - 0.65f * fminf(r2d * 2.2f, 1.0f);
+    if (r < 2.85f) r = 2.85f;
+    if (r > 3.99f) r = 3.99f;
+
+    float prev = x;
+    float orbit_sum = 0.0f;
+    for (int i = 0; i < iters; ++i) {
+        prev = x;
+        x = r * x * (1.0f - x);
+        if (i >= 2) orbit_sum += fabsf(x - prev);
+    }
+    return orbit_sum / (float)(iters > 2 ? (iters - 2) : 1);
+}
+
+/* Regular N-gon SDF (N = 4 -> 8 -> 16 -> 32 -> 64 circle) */
+static inline float sd_ngon(float x, float y, float radius, float n_sides) {
+    float a = atan2f(x, y);
+    float sector = 6.28318530718f / n_sides;
+    float d = cosf(floorf(0.5f + a / sector) * sector - a) * sqrtf(x * x + y * y);
+    return d - radius;
+}
+
+static sdf_eval_res_t eval_shield_sdf(float vx, float vy, float vz,
+                                      const vf_sdf_sword_params_t *p,
+                                      float sum_ores, int need_material)
+{
+    float x = (vx - 31.5f) / 64.0f;
+    float y = (vy - 64.0f) / 64.0f;
+    float z = (vz - 7.5f) / 64.0f;
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    /* Square base -> 8 -> 16 -> 32 -> 64 (circle) using absolute ore count out of 256 (smooth progression!) */
+    float round_abs = (float)(p->ores[1] + p->ores[5] + p->ores[6] + p->ores[4]) / 200.0f;
+    float round_k   = fminf(1.0f, round_abs);
+    int   step_pow  = (int)floorf(round_k * 4.99f); /* 0..4 */
+    float n_sides   = (float)(4 << step_pow);       /* 4 (square), 8, 16, 32, 64 (circle) */
+
+    float rad_x = 0.38f + ((float)p->ores[3] / 256.0f) * 0.10f;
+    float d_2d  = sd_ngon(x, y, rad_x, n_sides);
+
+    /* Curved 3D shield plate */
+    float r2d     = sqrtf(x * x + y * y);
+    float z_curve = -0.045f * fminf((r2d / fmaxf(rad_x, 0.1f)), 1.2f);
+    float plate_t = 0.024f + neth_w * 0.010f;
+    float d_plate = fmaxf(d_2d, fabsf(z - z_curve) - plate_t);
+
+    /* Back handle / grip on -Z side (with Lapis & Gold) */
+    float d_grip_bar = sd_box(x, y, z + 0.055f, 0.022f, 0.15f, 0.016f);
+    float d_grip_top = sd_box(x, y - 0.13f, z + 0.032f, 0.022f, 0.020f, 0.028f);
+    float d_grip_bot = sd_box(x, y + 0.13f, z + 0.032f, 0.022f, 0.020f, 0.028f);
+    float d_handle   = fminf(d_grip_bar, fminf(d_grip_top, d_grip_bot));
+
+    /* Central front crystal boss */
+    float d_boss = sqrtf(x * x + y * y + (z - 0.022f) * (z - 0.022f)) - 0.125f;
+
+    float d_min = fminf(d_plate, fminf(d_handle, d_boss));
+    sdf_eval_res_t res = { d_min, 0, 220 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(208u + (h & 27u));
+
+    float chaos_r = 3.25f + 0.72f * fminf(1.0f, diam_w * 1.4f + gold_w * 0.7f);
+    int   iters   = 6 + (int)((diam_w + gold_w + lapis_w) * 16.0f);
+
+    if (d_handle < d_plate - 0.002f) {
+        if (fabsf(y) > 0.10f && gold_w > 0.01f) res.material = 6u;
+        else if ((((int32_t)vy) & 3) == 0 || lapis_w > 0.02f) { res.material = 7u; res.shade = 245u; }
+        else res.material = 8u;
+        return res;
+    }
+
+    int is_front = (z - z_curve) >= 0.0f;
+
+    if (is_front) {
+        /* 0. Single-pixel Indigo core hole right in the dead center! */
+        if (fabsf(vx - 31.5f) < 0.6f && fabsf(vy - 64.0f) < 0.6f) {
+            res.material = 9u;
+            res.shade = 255u;
+            return res;
+        }
+        /* 1. Central Gold circle with Lapis condensing/growing onto the front core */
+        else if (r2d < 0.122f) {
+            float ang = atan2f(y, x);
+            float crystal_tendril = 0.024f * sinf(ang * 6.0f) + 0.012f * cosf(ang * 12.0f);
+            float lapis_abs = (float)p->ores[6] / 128.0f;
+            float lapis_reach = lapis_abs * 0.125f + crystal_tendril * fminf(1.0f, lapis_abs * 3.0f);
+            if (r2d > 0.105f && neth_w > 0.02f) {
+                res.material = 3u;
+            } else if (p->ores[6] > 0u && r2d < lapis_reach) {
+                res.material = 7u; /* Lapis condensing around the Indigo core */
+                res.shade = 248u;
+            } else {
+                res.material = (gold_w > 0.01f) ? 6u : ((p->ores[6] > 0u) ? 7u : 5u);
+                res.shade = 245u;
+            }
+        }
+        /* 2. Angle-grinder style segmented Diamond/Silver teeth on very outer rim */
+        else if (d_2d > -0.020f && (diam_w > 0.01f || silv_w > 0.01f) && (cosf(atan2f(y, x) * 16.0f) > -0.15f)) {
+            res.material = (diam_w >= silv_w) ? 2u : 5u;
+            res.shade = 248u;
+        }
+        /* 3. Netherite front structural ring & outer frame */
+        else if (neth_w > 0.02f && (fabsf(r2d - 0.23f) < 0.024f || d_2d > -0.062f)) {
+            res.material = 3u;
+        }
+        /* 4. Smooth symmetric Logistic Orbit fractal rays from center crystal to diamond walls */
+        else {
+            float lapis_creep = ((float)p->ores[6] / 256.0f) * 0.22f;
+            float lv = logistic_orbit_pattern(fabsf(x), fabsf(y), r2d, chaos_r, iters);
+            if (p->ores[6] > 20u && r2d < (0.122f + lapis_creep * (0.6f + 0.4f * sinf(atan2f(y, x) * 8.0f)))) {
+                res.material = 7u; /* Lapis condensing inward onto the front plate */
+                res.shade = 240u;
+            } else if (lv > 0.34f && diam_w > 0.08f) {
+                res.material = 2u; /* Diamond fractal branches */
+                res.shade = 245u;
+            } else if (lv > 0.16f && lv <= 0.24f && gold_w > 0.03f) {
+                res.material = 6u; /* Gold filigree */
+            } else if (stone_w >= iron_w && stone_w >= neth_w) {
+                res.material = 4u;
+            } else {
+                res.material = (iron_w >= neth_w) ? 1u : 3u;
+            }
+        }
+    } else {
+        /* Back face (-Z): full symmetric Logistic Orbit fractal texture */
+        float lv = logistic_orbit_pattern(fabsf(x) + 0.05f, fabsf(y) + 0.05f, r2d, chaos_r, iters);
+        if (lv > 0.26f && (diam_w > 0.01f || lapis_w > 0.01f)) {
+            res.material = (lapis_w >= diam_w) ? 7u : 2u;
+        } else if (lv > 0.17f && lv <= 0.26f && gold_w > 0.01f) {
+            res.material = 6u;
+        } else if (lv < 0.10f && neth_w > 0.02f) {
+            res.material = 3u;
+        } else {
+            res.material = (stone_w > iron_w) ? 4u : 1u;
+        }
+    }
+
+    res.shade = shade;
+    return res;
+}
+
+
+static sdf_eval_res_t eval_spear_sdf(float vx, float vy, float vz,
+                                     const vf_sdf_sword_params_t *p,
+                                     float sum_ores, int need_material)
+{
+    /* Spear space: 256 voxels tall = 4.60 blocks (1 voxel = 0.018 blocks) */
+    float x = (vx - 31.5f) * 0.018f;
+    float y = vy * 0.018f; /* 0.0 .. 4.608 */
+    float z = (vz - 7.5f) * 0.018f;
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    /* 1. Counterweight butt-cap (0.04 .. 0.40 m): Stone + Silver */
+    float r_xz = sqrtf(x * x + z * z);
+    float butt_r = (y < 0.22f) ? (0.025f + (y - 0.04f) * 0.34f) : (0.086f - (y - 0.22f) * 0.24f);
+    float d_butt = (y >= 0.04f && y <= 0.40f) ? (r_xz - fmaxf(butt_r, 0.022f)) : 1.0f;
+
+    /* 2. Thick, grippable shaft (0.34 .. 3.40 m): ~5-6 voxels across */
+    float shaft_r = 0.044f + neth_w * 0.010f;
+    float d_shaft = (y >= 0.34f && y <= 3.40f) ? (r_xz - shaft_r) : 1.0f;
+
+    /* 3. Silver-gated crossguard / partisan wings (ONLY when Silver > 0) */
+    float d_wings = 1.0f;
+    if (p->ores[4] > 0u) {
+        float wing_hw = 0.11f + silv_w * 0.18f;
+        float wx = fabsf(x) / fmaxf(wing_hw, 0.01f);
+        float wing_y = 3.34f + 0.13f * (wx * wx);
+        float wing_hh = 0.032f * (1.0f - 0.42f * fminf(wx, 1.0f));
+        d_wings = sd_box(x, y - wing_y, z, wing_hw, wing_hh, 0.030f);
+    }
+
+    /* 4. Broad leaf/arrow-shaped spearhead (3.35 .. 4.58 m) */
+    float t_head = (y - 3.35f) / (4.58f - 3.35f);
+    float tc = (t_head < 0.0f) ? 0.0f : (t_head > 1.0f ? 1.0f : t_head);
+    float max_hw = 0.135f + iron_w * 0.085f;
+    float head_hw;
+    if (tc < 0.16f) {
+        /* Flare from shaft socket to broad spearhead shoulders */
+        float k = tc / 0.16f;
+        head_hw = shaft_r * 1.10f + (max_hw - shaft_r * 1.10f) * sinf(k * 1.570796f);
+    } else {
+        /* Smooth taper to a guaranteed >= 1-voxel sharp tip */
+        float k = (tc - 0.16f) / 0.84f;
+        head_hw = max_hw * powf(1.0f - k, 0.88f);
+        head_hw = fmaxf(head_hw, 0.019f);
+    }
+    float head_ht = (0.036f + neth_w * 0.014f) * (1.0f - 0.55f * tc);
+    head_ht = fmaxf(head_ht, 0.018f);
+
+    float edge_bevel = fabsf(x) / fmaxf(head_hw, 0.018f) + fabsf(z) / fmaxf(head_ht, 0.018f);
+    float d_head_raw = (edge_bevel - 1.0f) * fminf(head_hw, head_ht);
+    float d_head_cap = sd_box(x, y - 3.965f, z, head_hw * 1.20f, 0.615f, head_ht * 1.20f);
+    float d_head = fmaxf(d_head_raw, d_head_cap);
+
+    float d_min = fminf(fminf(d_butt, d_shaft), fminf(d_wings, d_head));
+    sdf_eval_res_t res = { d_min, 0, 224 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(214u + (h & 23u));
+
+    if (d_butt <= d_shaft && y < 0.39f) {
+        /* Stone & Silver counterweight */
+        float ang = atan2f(z, x);
+        if ((p->ores[4] > 0u && (fabsf(sinf(ang * 4.0f)) > 0.74f || y < 0.11f || fabsf(y - 0.22f) < 0.025f))) {
+            res.material = 5u; /* Silver ribs & pommel tip */
+            res.shade = 248u;
+        } else {
+            res.material = 4u; /* Stone counterweight body */
+        }
+    } else if (p->ores[4] > 0u && d_wings <= d_shaft && d_wings <= d_head && y > 3.24f && y < 3.58f && fabsf(x) > shaft_r * 0.9f) {
+        /* Silver-gated crossguard with optional Gold collar accent */
+        if (gold_w > 0.03f && fabsf(x) < shaft_r + 0.035f) res.material = 6u;
+        else                                                res.material = 5u;
+    } else if (d_head <= d_shaft && y >= 3.35f) {
+        /* Very tip: 1-2 crisp pixels of pure Indigo (#4B0082)! */
+        if (y >= 4.51f && fabsf(x) < 0.026f) {
+            res.material = 9u;
+            res.shade = 255u;
+            return res;
+        }
+        float norm_x = fabsf(x) / fmaxf(head_hw, 0.018f);
+        float spine_reach = (0.20f + neth_w * 0.40f) * (1.0f - 0.50f * tc);
+        int on_edge = (norm_x > (0.72f - diam_w * 0.12f)) && (tc < 0.93f);
+
+        if (on_edge && (diam_w > 0.02f || silv_w > 0.02f)) {
+            res.material = (diam_w >= silv_w) ? 2u : 5u;
+            res.shade = 248u;
+        } else if (neth_w > 0.03f && norm_x < spine_reach && tc < 0.86f) {
+            res.material = 3u;
+        } else if (gold_w > 0.04f && tc < 0.12f) {
+            res.material = 6u;
+        } else if (iron_w > 0.02f) {
+            res.material = 1u;
+        } else {
+            res.material = (silv_w > 0.05f) ? 5u : 4u;
+        }
+    } else {
+        /* Clean, readable shaft: smooth Netherite takeover + crisp Gold rings + Lapis spiral */
+        int is_gold_ring = (gold_w > 0.02f) && (fmodf(y, 0.72f) < 0.052f || y > 3.27f);
+        float spiral = fmodf(vy * 0.22f + atan2f(z, x) * 1.91f + 6.28f, 4.0f);
+        int is_lapis_spiral = (lapis_w > 0.02f) && (spiral < 0.70f + lapis_w * 1.6f);
+
+        /* Smooth Netherite coverage expanding from grip center (y = 1.75m) outward */
+        float neth_fill = fminf(1.0f, (float)p->ores[2] / 40.0f);
+        float dist_from_grip = fabsf(y - 1.75f) / 1.65f;
+        int is_neth = (p->ores[2] > 0u) && (dist_from_grip <= neth_fill * 1.05f);
+
+        if (is_gold_ring) {
+            res.material = 6u;
+            res.shade = 245u;
+        } else if (is_lapis_spiral) {
+            res.material = 7u;
+            res.shade = 245u;
+        } else if (is_neth) {
+            res.material = 3u; /* Solid Netherite shaft */
+        } else {
+            res.material = (stone_w > iron_w) ? 8u : 1u;
+        }
+    }
+
+    res.shade = shade;
+    return res;
+}
+
+
+static sdf_eval_res_t eval_axe_sdf(float vx, float vy, float vz,
+                                   const vf_sdf_sword_params_t *p,
+                                   float sum_ores, int need_material)
+{
+    /* Axe space: 64 x 128 x 16 (1 voxel = 1/64 block, 2.0m tall) */
+    float x = (vx - 31.5f) / 64.0f;
+    float y = vy / 64.0f;
+    float z = (vz - 7.5f) / 64.0f;
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    /* Stormbreaker-inspired two-handed haft slightly offset to -X so +X blade has room */
+    float haft_cx = -0.055f + 0.024f * sinf(y * 2.2f);
+    float dx_h = x - haft_cx;
+    float r_haft = sqrtf(dx_h * dx_h + z * z);
+
+    /* 1. Continuous SDF pommel butt & Indigo crystal tip (y = 0.06 .. 0.24m) */
+    float yc_p = (y < 0.06f) ? 0.06f : (y > 0.24f ? 0.24f : y);
+    float pommel_r = (yc_p < 0.14f)
+        ? (0.024f + (yc_p - 0.06f) * 0.52f)
+        : (0.066f - (yc_p - 0.14f) * 0.22f);
+    float d_pommel = fmaxf(r_haft - fmaxf(pommel_r, 0.022f), fabsf(y - 0.15f) - 0.09f);
+
+    /* 2. Continuous SDF two-handed haft (y = 0.18 .. 1.92m), thickens toward the head */
+    float t_top = (y - 1.05f) / 0.85f;
+    t_top = (t_top < 0.0f) ? 0.0f : (t_top > 1.0f ? 1.0f : t_top);
+    float haft_r = 0.042f + 0.016f * (t_top * t_top * (3.0f - 2.0f * t_top)) + neth_w * 0.008f;
+    float d_haft = fmaxf(r_haft - haft_r, fabsf(y - 1.05f) - 0.87f);
+
+    /* 3. Single-edged bearded axe blade on +X side (y = 1.22 .. 1.88m) */
+    float blade_reach = fminf(0.45f - haft_cx, 0.30f + iron_w * 0.15f);
+    float u = (x - haft_cx) / fmaxf(blade_reach, 0.05f);
+    float uc = (u < 0.0f) ? 0.0f : (u > 1.0f ? 1.0f : u);
+
+    float y_top = 1.70f + 0.17f * powf(uc, 0.85f);
+    float y_bot = 1.46f - 0.23f * powf(uc, 0.85f);
+    float y_mid = 0.5f * (y_top + y_bot);
+    float y_hh  = 0.5f * (y_top - y_bot);
+
+    /* Curved front cutting edge */
+    float edge_arc = 1.0f - 0.18f * powf((y - 1.56f) / 0.34f, 2.0f);
+    float x_front = haft_cx + blade_reach * edge_arc;
+
+    /* Wedge thickness: thick at spine (u=0), razor bevel at edge (u=1) */
+    float half_z = 0.052f * (1.0f - 0.65f * uc);
+    half_z = fmaxf(half_z, 0.018f);
+
+    float d_blade_x = fmaxf(haft_cx - x, x - x_front);
+    float d_blade_y = fabsf(y - y_mid) - y_hh;
+    float d_blade_z = fabsf(z) - half_z;
+    float d_blade = (x >= haft_cx - 0.02f)
+        ? fmaxf(d_blade_x, fmaxf(d_blade_y, d_blade_z))
+        : 1.0f;
+
+    /* 4. Heavy faceted hammer poll counterweight on -X side (y = 1.46 .. 1.72m) */
+    float poll_w = 0.15f + stone_w * 0.07f;
+    float d_poll = sd_box(x - (haft_cx - poll_w * 0.5f), y - 1.59f, z, poll_w * 0.5f, 0.125f, 0.056f);
+
+    float d_min = fminf(fminf(d_pommel, d_haft), fminf(d_blade, d_poll));
+    sdf_eval_res_t res = { d_min, 0, 224 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(214u + (h & 23u));
+
+    /* Bottom tip of the haft: 1-2 pure Indigo pixels (#4B0082) */
+    if (y <= 0.095f && r_haft <= 0.032f) {
+        res.material = 9u;
+        res.shade = 255u;
+        return res;
+    }
+
+    /* Silver cross-straps binding the head to the haft */
+    int in_bind_zone = (fabsf(dx_h) < haft_r + 0.045f) && (y >= 1.38f && y <= 1.80f);
+    float strap1 = fabsf((y - 1.59f) - dx_h * 1.45f);
+    float strap2 = fabsf((y - 1.59f) + dx_h * 1.45f);
+    if (p->ores[4] > 0u && in_bind_zone && (strap1 < 0.026f || strap2 < 0.026f)) {
+        res.material = 5u;
+        res.shade = 248u;
+        return res;
+    }
+
+    if (d_poll <= d_haft && d_poll <= d_blade && x < haft_cx - haft_r * 0.7f) {
+        /* Stone counterweight poll with Silver outer face rim */
+        if (p->ores[4] > 0u && x < haft_cx - poll_w + 0.032f) {
+            res.material = 5u;
+            res.shade = 246u;
+        } else {
+            res.material = 4u;
+        }
+    } else if (d_blade <= d_haft && x > haft_cx + haft_r * 0.6f) {
+        /* Single-edged axe blade */
+        float edge_thresh = 0.80f - diam_w * 0.12f;
+        int on_edge = (u > edge_thresh);
+        float rune_dist = fabsf(u - 0.52f) * 1.1f + fabsf(y - 1.58f) * 0.9f;
+
+        if (on_edge && (diam_w > 0.02f || silv_w > 0.02f)) {
+            res.material = (diam_w >= silv_w) ? 2u : 5u;
+            res.shade = 248u;
+        } else if (gold_w > 0.03f && rune_dist < 0.12f + gold_w * 0.08f && fabsf(u - 0.52f) > 0.03f) {
+            res.material = 6u;
+            res.shade = 246u;
+        } else if (lapis_w > 0.03f && rune_dist < 0.07f) {
+            res.material = 7u;
+            res.shade = 248u;
+        } else if (neth_w > 0.03f && u < 0.25f + neth_w * 0.22f) {
+            res.material = 3u;
+        } else {
+            res.material = (iron_w > 0.02f) ? 1u : 4u;
+        }
+    } else if (d_pommel <= d_haft && y < 0.23f) {
+        /* Stone pommel around the bottom Indigo crystal */
+        if (gold_w > 0.03f && y >= 0.19f) {
+            res.material = 6u;
+        } else {
+            res.material = (stone_w > 0.02f || p->ores[3] > 0u) ? 4u : 8u;
+        }
+    } else {
+        /* Heavy two-handed haft: Gold collars + Lapis vein from Indigo + smooth Netherite from head down */
+        int is_gold_collar = (gold_w > 0.02f) && (fabsf(y - 1.32f) < 0.032f || fabsf(y - 0.25f) < 0.028f);
+        float spiral = fmodf(vy * 0.18f + atan2f(z, dx_h) * 1.91f + 6.28f, 4.0f);
+        int is_lapis_vein = (lapis_w > 0.02f) && (spiral < 0.65f + lapis_w * 1.4f);
+
+        float neth_fill = fminf(1.0f, (float)p->ores[2] / 40.0f);
+        float dist_from_head = (1.70f - y) / 1.55f;
+        int is_neth = (p->ores[2] > 0u) && (dist_from_head <= neth_fill * 1.05f);
+
+        if (is_gold_collar) {
+            res.material = 6u;
+            res.shade = 246u;
+        } else if (is_lapis_vein) {
+            res.material = 7u;
+            res.shade = 245u;
+        } else if (is_neth) {
+            res.material = 3u;
+        } else {
+            res.material = 8u; /* Oak/Wood haft */
+        }
+    }
+
+    res.shade = shade;
+    return res;
+}
+
+
+static sdf_eval_res_t eval_katana_sdf(float vx, float vy, float vz,
+                                      const vf_sdf_sword_params_t *p,
+                                      float sum_ores, int need_material)
+{
+    /* Katana space: 64 x 128 x 16 (1 voxel = 1/64 block, ~1.92m tall) */
+    float x = (vx - 31.5f) / 64.0f;
+    float y = vy / 64.0f;
+    float z = (vz - 7.5f) / 64.0f;
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    /* Classic katana sori (graceful backward curve toward -X, same height) */
+    float t_all = (y - 0.08f) / 1.82f;
+    float tc_all = (t_all < 0.0f) ? 0.0f : (t_all > 1.0f ? 1.0f : t_all);
+    float sori_x = -0.14f * (tc_all * tc_all) + 0.05f;
+    float lx = x - sori_x;
+
+    /* 1. Tsuka (two-handed grip, y = 0.08 .. 0.48m) - thicker & more solid */
+    float d_tsuka = fmaxf(
+        fmaxf(fabsf(lx) - 0.042f, fabsf(z) - 0.032f),
+        fabsf(y - 0.28f) - 0.20f
+    );
+
+    /* 2. Tsuba (compact round/oval guard, y = 0.47 .. 0.51m) */
+    float tsuba_r = 0.085f + gold_w * 0.020f;
+    float r_tsuba = sqrtf((lx * lx) / (tsuba_r * tsuba_r) + (z * z) / ((tsuba_r * 0.72f) * (tsuba_r * 0.72f)));
+    float d_tsuba = fmaxf((r_tsuba - 1.0f) * tsuba_r, fabsf(y - 0.49f) - 0.022f);
+
+    /* 3. Nagasa (wider profile from spine to edge + thicker Z, same 1.90m height) */
+    float t_b = (y - 0.49f) / (1.90f - 0.49f);
+    float tb = (t_b < 0.0f) ? 0.0f : (t_b > 1.0f ? 1.0f : t_b);
+
+    float width_total = 0.115f + iron_w * 0.025f;
+    if (tb > 0.84f) {
+        float tk = (tb - 0.84f) / 0.16f;
+        width_total *= (1.0f - 0.72f * (tk * tk));
+        width_total = fmaxf(width_total, 0.026f);
+    }
+    float x_back  = -width_total * 0.46f;
+    float x_front =  width_total * 0.54f;
+    float u_blade = (lx - x_back) / fmaxf(x_front - x_back, 0.024f); /* 0=back(mune), 1=front(ha) */
+
+    /* Thicker spine (~5 voxels in Z), tapering to sharp 1-voxel edge */
+    float half_z = 0.038f * (1.0f - 0.58f * (u_blade > 0.0f ? u_blade : 0.0f));
+    half_z = fmaxf(half_z, 0.017f);
+
+    int in_cutout_y = (fabsf(y - 0.74f) < 0.022f) || (fabsf(y - 1.02f) < 0.022f) ||
+                      (fabsf(y - 1.30f) < 0.022f) || (fabsf(y - 1.56f) < 0.022f);
+    int in_fuller_band = (u_blade > 0.34f && u_blade < 0.52f && tb > 0.08f && tb < 0.80f);
+    if (in_fuller_band && in_cutout_y) {
+        half_z = 0.010f; /* 1-voxel recessed cutout revealing inner core */
+    } else if (in_fuller_band) {
+        half_z *= 0.80f;
+    }
+
+    float d_bx = fmaxf(x_back - lx, lx - x_front);
+    float d_by = fabsf(y - 1.195f) - 0.705f;
+    float d_bz = fabsf(z) - half_z;
+    float d_blade = fmaxf(d_bx, fmaxf(d_by, d_bz));
+
+    float d_min = fminf(fminf(d_tsuka, d_tsuba), d_blade);
+    sdf_eval_res_t res = { d_min, 0, 224 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(214u + (h & 23u));
+
+    if (d_tsuba <= d_tsuka && d_tsuba <= d_blade && y >= 0.46f && y <= 0.52f) {
+        if (gold_w > 0.02f) {
+            res.material = (r_tsuba > 0.78f && neth_w > 0.02f) ? 3u : 6u;
+        } else {
+            res.material = (neth_w > 0.02f) ? 3u : 1u;
+        }
+    } else if (d_tsuka <= d_blade && y < 0.48f) {
+        /* Stone purely in the handle, with Gold/Netherite spine on the back leading to the back stripe */
+        if (y < 0.12f || y > 0.44f) {
+            res.material = (gold_w > 0.02f) ? 6u : 3u;
+        } else if (lx < -0.022f && (neth_w > 0.02f || gold_w > 0.02f)) {
+            res.material = (((int)vy & 3) == 0 && gold_w > 0.02f) ? 6u : 3u;
+        } else {
+            res.material = (p->ores[3] > 0u || stone_w > 0.01f) ? 4u : 8u;
+        }
+    } else {
+        if (tb < 0.045f) {
+            res.material = (gold_w > 0.02f) ? 6u : 3u;
+            res.shade = 246u;
+            return res;
+        }
+
+        /* Razor-thin 1-voxel Indigo stripe down the center of the Netherite back spine (vz == 7 only!) */
+        if (lx <= x_back + 0.017f && (int)vz == 7 && y >= 0.68f && y <= 1.18f) {
+            res.material = 9u;
+            res.shade = 255u;
+            return res;
+        }
+
+        /* Cutout windows revealing inner Lapis/Gold core */
+        if (in_fuller_band && in_cutout_y) {
+            res.material = (lapis_w > 0.02f || p->ores[6] > 0u) ? 7u : 6u;
+            res.shade = 248u;
+            return res;
+        }
+
+        /* 1-pixel Diamond front edge from the very tip, checkerboarded with Silver */
+        int on_front_1px = (lx >= x_front - 0.018f);
+        if (on_front_1px && (diam_w > 0.01f || silv_w > 0.01f)) {
+            if (p->ores[1] > 0u && p->ores[4] > 0u) {
+                int checker = (((int)vy + (int)vz) & 1);
+                res.material = checker ? 2u : 5u;
+            } else {
+                res.material = (p->ores[1] > 0u) ? 2u : 5u;
+            }
+            res.shade = 250u;
+            return res;
+        }
+
+        /* Back spine: full Netherite */
+        if (u_blade < 0.34f && (p->ores[2] > 0u || neth_w > 0.01f)) {
+            res.material = 3u;
+        } else if (p->ores[4] > 0u && u_blade >= 0.52f && u_blade <= 0.68f && !in_cutout_y) {
+            res.material = 5u;
+        } else {
+            res.material = (iron_w > 0.01f || p->ores[0] > 0u) ? 1u : 4u;
+        }
+    }
+
+    res.shade = shade;
+    return res;
+}
+
+
+static sdf_eval_res_t eval_hammer_sdf(float vx, float vy, float vz,
+                                      const vf_sdf_sword_params_t *p,
+                                      float sum_ores, int need_material)
+{
+    /* Hammer space: 64 x 128 x 32 (1 voxel = 1/64 block, 2.0m tall, ~0.5m deep) */
+    float x = (vx - 31.5f) / 64.0f;
+    float y = vy / 64.0f;
+    float z = (vz - 15.5f) / 64.0f;
+
+    float iron_w  = (float)p->ores[0] / sum_ores;
+    float diam_w  = (float)p->ores[1] / sum_ores;
+    float neth_w  = (float)p->ores[2] / sum_ores;
+    float stone_w = (float)p->ores[3] / sum_ores;
+    float silv_w  = (float)p->ores[4] / sum_ores;
+    float gold_w  = (float)p->ores[5] / sum_ores;
+    float lapis_w = (float)p->ores[6] / sum_ores;
+
+    float r_xz = sqrtf(x * x + z * z);
+
+    /* 1. Heavy two-handed shaft (y = 0.06 .. 1.80m) + tapered crown spike (1.80 .. 1.95m) */
+    float shaft_r = 0.048f + neth_w * 0.008f;
+    if (y > 1.80f) {
+        float tk = (y - 1.80f) / 0.15f;
+        shaft_r = fmaxf(0.020f, shaft_r * (1.0f - 0.65f * tk));
+    }
+    float d_shaft = fmaxf(r_xz - shaft_r, fabsf(y - 1.005f) - 0.945f);
+
+    /* Heavy pommel cap at bottom (y = 0.06 .. 0.22m) */
+    float pommel_r = (y < 0.14f) ? (0.040f + (y - 0.06f) * 0.45f) : (0.076f - (y - 0.14f) * 0.25f);
+    float d_pommel = fmaxf(r_xz - fmaxf(pommel_r, 0.036f), fabsf(y - 0.14f) - 0.08f);
+
+    /* 2. Massive sculpted Mjolnir-style warhead (~player-head sized) */
+    float hx = 0.26f + iron_w * 0.05f;
+    float hy = 0.17f + stone_w * 0.02f;
+    float hz = 0.17f + stone_w * 0.02f;
+    float yc = y - 1.60f;
+    float ax = fabsf(x), ay = fabsf(yc), az = fabsf(z);
+
+    /* Main chamfered monolith */
+    float d_box = sd_box(x, yc, z, hx, hy, hz);
+    float bevel_yz = (ay + az - (hy + hz - 0.068f)) * 0.7071f;
+    float bevel_xy = (ax + ay - (hx + hy - 0.065f)) * 0.7071f;
+    float d_head_base = fmaxf(d_box, fmaxf(bevel_yz, bevel_xy));
+
+    /* Stepped heavy anvil striker plates protruding slightly at +/-X */
+    float d_strikers = sd_box(ax - (hx - 0.015f), yc, z, 0.035f, hy * 0.80f, hz * 0.80f);
+    float d_head = fminf(d_head_base, d_strikers);
+
+    /* Recessed 3D side panels on +/-Z faces (carve 1.5 voxels inward inside the frame) */
+    int in_side_panel = (ax < hx - 0.085f) && (ay < hy - 0.058f) && (az > hz - 0.036f);
+    if (in_side_panel) {
+        /* Leave raised Gold/Lapis emblem in the very center of the recessed panel */
+        float r_emblem = sqrtf(x * x + yc * yc);
+        if (r_emblem > 0.062f) {
+            d_head = fmaxf(d_head, az - (hz - 0.026f));
+        }
+    }
+
+    float d_min = fminf(fminf(d_shaft, d_pommel), d_head);
+    sdf_eval_res_t res = { d_min, 0, 224 };
+    if (!need_material || d_min > 0.0f) return res;
+
+    uint32_t h = hash3((int32_t)vx, (int32_t)vy, (int32_t)vz, p->seed);
+    uint8_t shade = (uint8_t)(208u + (h & 27u));
+
+    /* Top finial spike above the hammerhead: crisp 1-2 pure Indigo pixels (#4B0082) */
+    if (y >= 1.90f && r_xz <= 0.026f) {
+        res.material = 9u;
+        res.shade = 255u;
+        return res;
+    }
+
+    if (d_head <= d_shaft && d_head <= d_pommel) {
+        float r_emblem = sqrtf(x * x + yc * yc);
+        /* Raised striker face (+/-X) */
+        if (ax > hx - 0.038f) {
+            /* 4 heavy Diamond corner studs on the striker face + Iron/Netherite anvil */
+            int is_stud = (diam_w > 0.02f) && (ay > hy * 0.42f && ay < hy * 0.72f) && (az > hz * 0.42f && az < hz * 0.72f);
+            int is_cross = (neth_w > 0.02f) && (ay < 0.024f || az < 0.024f);
+            if (is_stud) {
+                res.material = 2u;
+                res.shade = 250u;
+            } else if (is_cross) {
+                res.material = 3u;
+            } else {
+                res.material = (iron_w > 0.02f || p->ores[0] > 0u) ? 1u : 4u;
+            }
+        } else if (ax > hx - 0.075f && ax <= hx - 0.038f) {
+            /* Heavy dark Netherite collar framing the strikers */
+            res.material = (silv_w > 0.04f && (ay > hy * 0.65f || az > hz * 0.65f)) ? 5u : 3u;
+        } else if (in_side_panel) {
+            /* Recessed side panel: Gold hexagon/ring emblem + glowing Lapis core on dark Stone */
+            if (lapis_w > 0.02f && r_emblem < 0.038f) {
+                res.material = 7u;
+                res.shade = 250u;
+            } else if (gold_w > 0.02f && r_emblem >= 0.038f && r_emblem <= 0.068f) {
+                res.material = 6u;
+                res.shade = 248u;
+            } else if (silv_w > 0.02f && fabsf(ax - 0.11f) < 0.018f && ay < 0.05f) {
+                res.material = 5u;
+            } else {
+                res.material = 4u; /* Dark Stone recessed plate */
+            }
+        } else if (bevel_yz > -0.026f || bevel_xy > -0.026f) {
+            /* Heavy forged Netherite outer frame & chamfered ribs */
+            res.material = (neth_w > 0.01f || p->ores[2] > 0u) ? 3u : 1u;
+        } else {
+            res.material = (stone_w > iron_w) ? 4u : 3u;
+        }
+    } else if (d_pommel <= d_shaft && y < 0.22f) {
+        if (gold_w > 0.02f && y >= 0.18f) res.material = 6u;
+        else if (silv_w > 0.02f && y < 0.10f) res.material = 5u;
+        else res.material = (stone_w > 0.02f) ? 4u : 3u;
+    } else {
+        /* Heavy two-handed shaft: Gold/Silver grip rings + subtle Lapis + Netherite */
+        int is_gold_collar = (gold_w > 0.02f) && (fabsf(y - 1.38f) < 0.032f || fabsf(y - 0.24f) < 0.028f);
+        int is_silv_grip   = (silv_w > 0.02f) && (y > 0.34f && y < 0.90f) && (fmodf(y, 0.14f) < 0.025f);
+        float spiral = fmodf(vy * 0.20f + atan2f(z, x) * 1.91f + 6.28f, 4.0f);
+        int is_lapis = (lapis_w > 0.02f) && (spiral < 0.55f + lapis_w * 1.2f);
+        float neth_fill = fminf(1.0f, (float)p->ores[2] / 40.0f);
+        float dist_from_head = (1.42f - y) / 1.25f;
+        int is_neth = (p->ores[2] > 0u) && (dist_from_head <= neth_fill * 1.05f);
+
+        if (is_gold_collar) {
+            res.material = 6u;
+            res.shade = 246u;
+        } else if (is_silv_grip) {
+            res.material = 5u;
+            res.shade = 244u;
+        } else if (is_lapis) {
+            res.material = 7u;
+            res.shade = 245u;
+        } else if (is_neth) {
+            res.material = 3u;
+        } else {
+            res.material = 8u;
+        }
+    }
+
+    res.shade = shade;
+    return res;
+}
+static inline sdf_eval_res_t eval_weapon_sdf(uint8_t cls, float x, float y, float z,
+                                             const vf_sdf_sword_params_t *p,
+                                             float sum_ores, int need_material)
+{
+    if (cls == 1u) return eval_shield_sdf(x, y, z, p, sum_ores, need_material);
+    if (cls == 2u) return eval_spear_sdf(x, y, z, p, sum_ores, need_material);
+    if (cls == 3u) return eval_axe_sdf(x, y, z, p, sum_ores, need_material);
+    if (cls == 4u) return eval_katana_sdf(x, y, z, p, sum_ores, need_material);
+    if (cls == 5u) return eval_hammer_sdf(x, y, z, p, sum_ores, need_material);
+    return eval_sword_sdf(x, y, z, p, sum_ores, need_material);
+}
+
+typedef struct surf_ctx {
+    uint8_t weapon_class;
+    const vf_sdf_sword_params_t *p;
+    float         sum_ores;
+    vf_svo_quad_t *quads;
+    uint32_t      max_quads;
+    uint32_t      qcnt;
+    uint8_t       icon_mat[64][64];
+    uint8_t       icon_shade[64][64];
+    int8_t        icon_z[64][64];
+} surf_ctx_t;
+
+static void traverse_surface_only(surf_ctx_t *ctx, uint32_t ox, uint32_t oy, uint32_t oz, uint32_t size) {
+    uint32_t max_y = (ctx->weapon_class == 2u) ? 256u : 128u;
+    if (ox >= VF_SVO_GRID_X || oy >= max_y || oz >= VF_SVO_GRID_Z) return;
+
+    float cx = (float)ox + (float)size * 0.5f - 0.5f;
+    float cy = (float)oy + (float)size * 0.5f - 0.5f;
+    float cz = (float)oz + (float)size * 0.5f - 0.5f;
+
+    if (size == 1u) {
+        sdf_eval_res_t c = eval_weapon_sdf(ctx->weapon_class, cx, cy, cz, ctx->p, ctx->sum_ores, 1);
+        if (c.dist > 0.0f) return;
+
+        /* Record 2D icon slice: frontal for Shield, 45-deg diagonal for Sword/others */
+        int32_t px, py;
+        if (ctx->weapon_class == 1u) {
+            px = (int32_t)lroundf(31.5f + ((float)ox - 31.5f) * 0.62f);
+            py = 63 - (int32_t)lroundf(31.5f + ((float)oy - 64.0f) * 0.62f);
+        } else if (ctx->weapon_class == 2u) {
+            float along = (float)oy * 0.43f;
+            float across = (float)ox - 31.5f;
+            float u = (along / 0.88f + across / 0.72f) * 0.5f;
+            float v = (along / 0.88f - across / 0.72f) * 0.5f;
+            px = (int32_t)lroundf(u);
+            py = 63 - (int32_t)lroundf(v);
+        } else if (ctx->weapon_class == 5u) {
+            float along = (float)oy * 0.42f;
+            float across = ((float)ox - 31.5f) * 0.50f;
+            float u = (along + across) * 0.68f + 12.0f;
+            float v = (along - across) * 0.68f + 12.0f;
+            px = (int32_t)lroundf(u);
+            py = 63 - (int32_t)lroundf(v);
+        } else if (ctx->weapon_class == 4u) {
+            float along = (float)oy * 0.44f;
+            float across = ((float)ox - 31.5f) * 0.58f;
+            float u = (along + across) * 0.72f + 10.0f;
+            float v = (along - across) * 0.72f + 10.0f;
+            px = (int32_t)lroundf(u);
+            py = 63 - (int32_t)lroundf(v);
+        } else if (ctx->weapon_class == 3u) {
+            float along = (float)oy * 0.42f;
+            float across = ((float)ox - 31.5f) * 0.52f;
+            float u = (along + across) * 0.68f + 12.0f;
+            float v = (along - across) * 0.68f + 12.0f;
+            px = (int32_t)lroundf(u);
+            py = 63 - (int32_t)lroundf(v);
+        } else {
+            float along = (float)oy - 2.0f;
+            float across = (float)ox - 31.5f;
+            float u = (along / 0.82f + across / 0.72f) * 0.5f;
+            float v = (along / 0.82f - across / 0.72f) * 0.5f;
+            px = (int32_t)lroundf(u);
+            py = 63 - (int32_t)lroundf(v);
+        }
+        if (px >= 0 && px < 64 && py >= 0 && py < 64 && (int8_t)oz > ctx->icon_z[py][px]) {
+            ctx->icon_z[py][px]     = (int8_t)oz;
+            ctx->icon_mat[py][px]   = c.material;
+            ctx->icon_shade[py][px] = c.shade;
+        }
+
+        /* Check 6 neighbors via fast SDF dist (only emit boundary quads!) */
+        static const int dx[6] = { 1, -1, 0,  0, 0,  0 };
+        static const int dy[6] = { 0,  0, 1, -1, 0,  0 };
+        static const int dz[6] = { 0,  0, 0,  0, 1, -1 };
+        for (int f = 0; f < 6; ++f) {
+            int nx = (int)ox + dx[f], ny = (int)oy + dy[f], nz = (int)oz + dz[f];
+            int is_air = (nx < 0 || ny < 0 || nz < 0 ||
+                          nx >= (int)VF_SVO_GRID_X || ny >= (int)max_y || nz >= (int)VF_SVO_GRID_Z);
+            if (!is_air) {
+                is_air = (eval_weapon_sdf(ctx->weapon_class, (float)nx, (float)ny, (float)nz, ctx->p, ctx->sum_ores, 0).dist > 0.0f);
+            }
+            if (is_air && ctx->qcnt < ctx->max_quads) {
+                ctx->quads[ctx->qcnt++] = (vf_svo_quad_t){
+                    .x = (uint8_t)ox, .y = (uint8_t)oy, .z = (uint8_t)oz,
+                    .w = 1, .h = 1, .face = (uint8_t)f,
+                    .material = c.material, .shade = c.shade
+                };
+            }
+        }
+        return;
+    }
+
+    /* Surface-Only Pruning: prune BOTH outer air (d > +half_diag) AND deep solid interior (d < -half_diag)! */
+    float half_diag = ((float)size * 0.5f * 1.73205f) / 64.0f + 0.04f;
+    float d = eval_weapon_sdf(ctx->weapon_class, cx, cy, cz, ctx->p, ctx->sum_ores, 0).dist;
+    if (fabsf(d) > half_diag) return;
+
+    uint32_t half = size >> 1;
+    for (uint32_t oct = 0; oct < 8u; ++oct) {
+        traverse_surface_only(ctx,
+                              ox + ((oct & 1u) ? half : 0u),
+                              oy + ((oct & 2u) ? half : 0u),
+                              oz + ((oct & 4u) ? half : 0u),
+                              half);
+    }
+}
+
+uint32_t vf_sdf_bake_sword_surface(const vf_sdf_sword_params_t *p,
+                                   vf_svo_quad_t *out_quads, uint32_t max_quads,
+                                   uint32_t *out_icon_64x64)
+{
+    return vf_sdf_bake_weapon_surface(0u, p, out_quads, max_quads, out_icon_64x64);
+}
+
+uint32_t vf_sdf_bake_weapon_surface(uint8_t weapon_class, const vf_sdf_sword_params_t *p,
+                                    vf_svo_quad_t *out_quads, uint32_t max_quads,
+                                    uint32_t *out_icon_64x64)
+{
+    surf_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    memset(ctx.icon_z, -1, sizeof(ctx.icon_z));
+
+    float sum = 0.0f;
+    for (int i = 0; i < 7; ++i) sum += (float)p->ores[i];
+    if (sum < 1.0f) sum = 1.0f;
+
+    ctx.weapon_class = weapon_class;
+    ctx.p            = p;
+    ctx.sum_ores  = sum;
+    ctx.quads     = out_quads;
+    ctx.max_quads = max_quads;
+
+    traverse_surface_only(&ctx, 0u, 0u, 0u, (weapon_class == 2u) ? 256u : 128u);
+
+    if (out_icon_64x64) {
+        memset(out_icon_64x64, 0, sizeof(uint32_t) * 64u * 64u);
+        for (int py = 0; py < 64; ++py) {
+            for (int px = 0; px < 64; ++px) {
+                uint8_t mat = ctx.icon_mat[py][px];
+                if (mat != 0u) {
+                    uint32_t s = (uint32_t)ctx.icon_shade[py][px] + (uint32_t)ctx.icon_z[py][px] * 2u;
+                    if (s > 255u) s = 255u;
+                    out_icon_64x64[py * 64 + px] = vf_ore_palette_rgba(mat, (uint8_t)s);
+                }
+            }
+        }
+        /* Crisp 1-pixel dark outline */
+        uint32_t tmp[64u * 64u];
+        memcpy(tmp, out_icon_64x64, sizeof(tmp));
+        for (int py = 1; py < 63; ++py) {
+            for (int px = 1; px < 63; ++px) {
+                if (tmp[py * 64 + px] != 0u) continue;
+                if (tmp[py * 64 + px - 1] || tmp[py * 64 + px + 1] ||
+                    tmp[(py - 1) * 64 + px] || tmp[(py + 1) * 64 + px]) {
+                    out_icon_64x64[py * 64 + px] = 0xFF101014u;
+                }
+            }
+        }
+    }
+
+    return ctx.qcnt;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: parked__vf_weapon_sdf__tests.txt
+================================================================================
+<project name="voxelflow" folder="parked__vf_weapon_sdf__tests">
+
+<file path="voxelflow/engine_src/parked/vf_weapon_sdf/tests/test_sdf_svo.c">
+#include "vf_sdf_svo.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+int main(void) {
+    vf_svo_quad_t *quads = calloc(32768, sizeof(*quads));
+    uint32_t icon[64u * 64u];
+
+    vf_sdf_sword_params_t p1 = {
+        .ores = { 90, 60, 20, 30, 0, 30, 26 },
+        .length_scale = 1.0f, .width_scale = 1.0f, .guard_scale = 1.0f,
+        .curve = 0.0f, .fuller_depth = 0.8f, .seed = 101u
+    };
+
+    struct timespec t0, t1;
+    timespec_get(&t0, TIME_UTC);
+    uint32_t qcnt = vf_sdf_bake_sword_surface(&p1, quads, 32768, icon);
+    timespec_get(&t1, TIME_UTC);
+
+    double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    assert(qcnt > 500 && qcnt < 32768);
+    printf("[PASS] Surface-Only SDF->VBO (0 bytes tree in RAM): %.2f ms | quads=%u (%.1f KB)\n",
+           ms, qcnt, (double)(qcnt * sizeof(vf_svo_quad_t)) / 1024.0);
+
+    free(quads);
+    return 0;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: tests.txt
+================================================================================
+<project name="voxelflow" folder="tests">
+
+<file path="voxelflow/engine_src/tests/console_cmd_test.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_app_internal.h"
+#include "vf_cmd.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+static void send_text(const char *s) {
+    for (size_t i = 0u; s[i]; ++i) {
+        vf_console_input_event(VF_CON_EV_TEXT, (unsigned char)s[i], 0);
+    }
+}
+
+static void test_smart_coords_and_queries(void) {
+    /* Position player at (10.5, 20.0, 30.5), yaw=0 (+Z), pitch=0 */
+    g_phys.tiles[0].px[0] = 10.5f;
+    g_phys.tiles[0].py[0] = 20.0f;
+    g_phys.tiles[0].pz[0] = 30.5f;
+    g_last_yaw = 0.0f;
+    g_last_pitch = 0.0f;
+
+    /* 1. Leading / strip + optional [meta] + REL ~ */
+    assert(vf_cmd_exec_line("/set ~2 ~0 ~-1 stone 5") == 0);
+    vf_cmd_drain_tick();
+    uint16_t cell = get_block_world(12, 20, 29);
+    assert(VF_CELL_ID(cell) == VF_ST_STONE);
+    assert(VF_CELL_META(cell) == 5u);
+
+    /* 2. LOCAL ^L ^U ^F with yaw=0, pitch=0 (F = +Z) */
+    assert(vf_cmd_exec_line("set ^0 ^0 ^3 dirt") == 0);
+    vf_cmd_drain_tick();
+    /* Eye is at (10.5, 21.62, 30.5) -> +3 along +Z is (10, 21, 33) */
+    assert(VF_CELL_ID(get_block_world(10, 21, 33)) == VF_ST_DIRT);
+
+    /* 3. LOCAL ^ at pitch=+90 and pitch=-90: zero NaN / zero singularity! */
+    g_last_pitch = 90.0f;
+    assert(vf_cmd_exec_line("set ^1 ^0 ^2 cobble") == 0);
+    vf_cmd_drain_tick();
+    assert(VF_CELL_ID(get_block_world(11, 19, 30)) == VF_ST_COBBLE);
+
+    g_last_pitch = -90.0f;
+    assert(vf_cmd_exec_line("set ^0 ^0 ^2 stone") == 0);
+    vf_cmd_drain_tick();
+    assert(VF_CELL_ID(get_block_world(10, 23, 30)) == VF_ST_STONE);
+    g_last_pitch = 0.0f;
+
+    /* 4. Strict no-mix rule: mixing ^ with ~ or ABS must fail */
+    assert(vf_cmd_exec_line("set ^0 ~0 0 stone") < 0);
+    assert(vf_cmd_exec_line("set 0 ^0 0 stone") < 0);
+
+    /* 5. @hit and @place */
+    g_hit_valid = 1; g_hit_body_id = 0u;
+    g_hit_x = 14; g_hit_y = 20; g_hit_z = 30;
+    g_hit_nx = 0; g_hit_ny = 1; g_hit_nz = 0;
+    assert(vf_cmd_exec_line("set @hit stone") == 0);
+    assert(vf_cmd_exec_line("set @place dirt") == 0);
+    vf_cmd_drain_tick();
+    assert(VF_CELL_ID(get_block_world(14, 20, 30)) == VF_ST_STONE);
+    assert(VF_CELL_ID(get_block_world(14, 21, 30)) == VF_ST_DIRT);
+
+    /* 6. Queries mirror to console log */
+    uint32_t before = vf_console_get_log_count();
+    assert(vf_cmd_exec_line("/pos") == 0);
+    assert(vf_cmd_exec_line("/hit") == 0);
+    assert(vf_cmd_exec_line("/get @hit") == 0);
+    assert(vf_cmd_exec_line("/body list") == 0);
+    assert(vf_cmd_exec_line("/help") == 0);
+    vf_cmd_drain_tick();
+    assert(vf_console_get_log_count() > before);
+
+    printf("  [PASS] smart_coords_and_queries\n");
+}
+
+static void test_console_input_and_tab(void) {
+    assert(vf_console_is_open() == 0);
+    vf_console_toggle(1, '/');
+    assert(vf_console_is_open() == 1);
+
+    /* Type "he", hit TAB -> completes to "/help " (or "/helm" + "/help"), backspace + type "lp" + ENTER */
+    send_text("po");
+    vf_console_input_event(VF_CON_EV_KEY, VF_CON_KEY_TAB, 0); /* completes "/pos " */
+    vf_console_input_event(VF_CON_EV_KEY, VF_CON_KEY_ENTER, 0);
+    vf_cmd_drain_tick();
+    assert(strstr(vf_console_get_last_log(), "POS ") != NULL);
+
+    /* UP recalls "/pos " from history */
+    vf_console_input_event(VF_CON_EV_KEY, VF_CON_KEY_UP, 0);
+    vf_console_input_event(VF_CON_EV_KEY, VF_CON_KEY_ENTER, 0);
+    vf_cmd_drain_tick();
+    assert(strstr(vf_console_get_last_log(), "POS ") != NULL);
+
+    /* ESC closes console */
+    vf_console_input_event(VF_CON_EV_KEY, VF_CON_KEY_ESC, 0);
+    assert(vf_console_is_open() == 0);
+
+    printf("  [PASS] console_input_and_tab\n");
+}
+
+static void test_py_security_validation(void) {
+    /* Forbidden characters / traversal must be rejected immediately */
+    assert(vf_cmd_exec_line("py ../evil") < 0);
+    assert(vf_cmd_exec_line("py foo/bar") < 0);
+    assert(vf_cmd_exec_line("py bad;cmd") < 0);
+    assert(vf_cmd_exec_line("py nonexistent_script_xyz") < 0);
+    printf("  [PASS] py_security_validation\n");
+}
+
+static void test_unix_socket_roundtrip(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(fd >= 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", VF_CMD_SOCK_PATH);
+
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    assert(rc == 0);
+
+    const char *req = "set 18 22 18 stone\nget 18 22 18\n";
+    ssize_t wr = send(fd, req, strlen(req), 0);
+    assert(wr == (ssize_t)strlen(req));
+
+    /* Drain ticks briefly until IO thread enqueues and main thread executes both commands */
+    char resp[512];
+    size_t got = 0u;
+    memset(resp, 0, sizeof(resp));
+    for (int iter = 0; iter < 100 && got < sizeof(resp) - 1u; ++iter) {
+        vf_cmd_drain_tick();
+        ssize_t n = recv(fd, resp + got, sizeof(resp) - 1u - got, MSG_DONTWAIT);
+        if (n > 0) {
+            got += (size_t)n;
+            resp[got] = '\0';
+            if (strstr(resp, "BLK 18 22 18") != NULL) break;
+        }
+        { struct timespec ts = { 0, 5000000L }; nanosleep(&ts, NULL); }
+    }
+    close(fd);
+
+    assert(strstr(resp, "OK") != NULL);
+    assert(strstr(resp, "BLK 18 22 18") != NULL);
+    assert(strstr(resp, "name=stone") != NULL);
+    printf("  [PASS] unix_socket_roundtrip\n");
+}
+
+int main(void) {
+    printf("[console_cmd_test] starting...\n");
+    vf_stone_init(1, 2, 0, NULL);
+    vf_cmd_init();
+    test_smart_coords_and_queries();
+    test_console_input_and_tab();
+    test_py_security_validation();
+    test_unix_socket_roundtrip();
+    vf_cmd_shutdown();
+    printf("[console_cmd_test] ALL PASS!\n");
+    return 0;
+}
+</file>
+
+<file path="voxelflow/engine_src/tests/rs_helm_imu_test.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_stone_world.h"
+#include "vf_app_internal.h"
+#include "vf_subspace.h"
+#include "vf_cmd.h"
+#include "vf_babbage.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int approx_f(float a, float b, float eps) { return fabsf(a - b) <= eps; }
+
+static void build_yxz_quat(float out_q[4], float yaw, float pitch, float roll) {
+    float qy[4], qx[4], qz[4], qyx[4];
+    const float ay[3] = { 0.0f, 1.0f, 0.0f };
+    const float ax[3] = { 1.0f, 0.0f, 0.0f };
+    const float az[3] = { 0.0f, 0.0f, 1.0f };
+    vf_quat_from_axis_angle(qy, ay, yaw);
+    vf_quat_from_axis_angle(qx, ax, pitch);
+    vf_quat_from_axis_angle(qz, az, roll);
+    vf_quat_mul(qyx, qy, qx);
+    vf_quat_mul(out_q, qyx, qz);
+    vf_quat_norm(out_q);
+}
+
+static float quat_abs_dot(const float a[4], const float b[4]) {
+    return fabsf(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+}
+
+static uint32_t lcg_next(uint32_t *state) {
+    *state = (*state) * 1664525u + 1013904223u;
+    return *state;
+}
+
+static float lcg_unit_f(uint32_t *state) {
+    return (float)(lcg_next(state) >> 8u) * (1.0f / 16777216.0f);
+}
+
+static int is_rs_idle(void) {
+    return (g_rs.active_mask[0] | g_rs.active_mask[1] | g_rs.active_mask[2] | g_rs.active_mask[3]) == 0ULL;
+}
+
+static void reset_rs_clean(void) {
+    vf_rs_init(&g_rs);
+    vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
+    vf_body_init();
+    g_seated_helm_nid = VF_RS_NONE;
+    g_helm_lmb = 0u;
+}
+
+/* ============================================================================
+ * 1. Vanilla cleanup + 8-bit bridge (no 15u clamp) + 16-block wire attenuation
+ * ============================================================================ */
+static void test_8bit_bridge_and_16block_wire(void) {
+    reset_rs_clean();
+
+    /* Verify redstone_lamp is gone from registry, helm & imu_sensor registered */
+    assert(find_blk_by_name("redstone_lamp") == VF_ST_AIR);
+    assert(find_blk_by_name("helm") != VF_ST_AIR);
+    assert(find_blk_by_name("imu_sensor") != VF_ST_AIR);
+
+    /* (a) Non-byte-bus bridge (is_byte_bus = 0) MUST pass full 8-bit byte (200) without 15u clamp */
+    uint16_t src   = vf_rs_set_node(&g_rs, 0u, 0, 10, 0, VF_RS_KIND_IMU,  0u, 0u);
+    uint16_t dst   = vf_rs_set_node(&g_rs, 1u, 0, 10, 0, VF_RS_KIND_WIRE, 0u, 0u);
+    uint16_t probe = vf_rs_set_node(&g_rs, 1u, 1, 10, 0, VF_RS_KIND_BUS,  0u, 0u);
+    assert(src != VF_RS_NONE && dst != VF_RS_NONE && probe != VF_RS_NONE);
+    g_rs.ext_input[src] = 200u;
+    g_rs.bridges[0] = (vf_rs_bridge_t){ src, dst, 1u, 0u /* is_byte_bus = 0 */, 0u };
+    g_rs.bridge_count = 1u;
+    g_rs.dirty_graph = 1u;
+
+    for (int t = 0; t < 4; ++t) vf_rs_step(&g_rs);
+    assert(g_rs.visual_power[src] == 200u);
+    assert(g_rs.visual_power[probe] == 200u);
+
+    /* (b) 16-block wire (dist 0..15) passes full 8-bit 200; 17th block (dist 16) drops to 0 */
+    vf_rs_init(&g_rs);
+    uint16_t drv = vf_rs_set_node(&g_rs, 0u, 10, 10, 10, VF_RS_KIND_IMU, 0u, 0u);
+    assert(drv != VF_RS_NONE);
+    g_rs.ext_input[drv] = 200u;
+    uint16_t wires[18];
+    for (int i = 0; i < 18; ++i) {
+        wires[i] = vf_rs_set_node(&g_rs, 0u, 11 + i, 10, 10, VF_RS_KIND_WIRE, 0u, 0u);
+        assert(wires[i] != VF_RS_NONE);
+    }
+    for (int t = 0; t < 4; ++t) vf_rs_step(&g_rs);
+
+    for (int i = 0; i < 16; ++i) {
+        assert(g_rs.visual_power[wires[i]] == 200u);
+        assert(g_rs.wire_dist[wires[i]] == (uint8_t)i);
+    }
+    /* 17th and 18th blocks cut off cleanly to 0 */
+    assert(g_rs.visual_power[wires[16]] == 0u);
+    assert(g_rs.visual_power[wires[17]] == 0u);
+
+    printf("[PASS] test_8bit_bridge_and_16block_wire (bridge=200, wire[0..15]=200, wire[16]=0)\n");
+}
+
+/* ============================================================================
+ * 2. Unified Multi-Port Bank: 64 Drums + 64 Helms + 65th reject + 32 reuse
+ * ============================================================================ */
+static void test_multiport_bank_64_drums_64_helms(void) {
+    reset_rs_clean();
+
+    uint16_t drum_blk = find_blk_by_name("babbage_drum");
+    uint16_t helm_blk = find_blk_by_name("helm");
+    assert(drum_blk != VF_ST_AIR && helm_blk != VF_ST_AIR);
+
+    uint16_t drum_nids[64];
+    uint16_t helm_nids[64];
+    uint8_t seen_helm_slots[64];
+    memset(seen_helm_slots, 0, sizeof(seen_helm_slots));
+
+    /* Allocate 64 drums (slots 0..63) */
+    for (int i = 0; i < 64; ++i) {
+        int x = 100 + (i % 16) * 2;
+        int z = 100 + (i / 16) * 2;
+        set_block_world(x, 20, z, drum_blk);
+        drum_nids[i] = vf_rs_find(&g_rs, 0u, x, 20, z);
+        assert(drum_nids[i] != VF_RS_NONE);
+        uint8_t did = g_rs.drum_id[drum_nids[i]];
+        assert(did < VF_BB_MAX_DRUMS);
+        assert(g_rs.port_slot[drum_nids[i]] == did);
+    }
+
+    /* Allocate 64 helms (slots 64..127) simultaneously */
+    for (int i = 0; i < 64; ++i) {
+        int x = 200 + (i % 16) * 2;
+        int z = 100 + (i / 16) * 2;
+        set_block_world(x, 20, z, VF_CELL_PACK(helm_blk, (uint8_t)(i & 3)));
+        helm_nids[i] = vf_rs_find(&g_rs, 0u, x, 20, z);
+        assert(helm_nids[i] != VF_RS_NONE);
+        uint8_t ps = g_rs.port_slot[helm_nids[i]];
+        assert(ps >= VF_RS_HELM_SLOT_BASE && ps < VF_RS_MAX_PORT_SLOTS);
+        uint8_t bit = (uint8_t)(ps - VF_RS_HELM_SLOT_BASE);
+        assert(seen_helm_slots[bit] == 0u);
+        seen_helm_slots[bit] = 1u;
+    }
+    assert(g_rs.helm_slot_mask == ~0ULL);
+
+    /* 65th helm must NOT crash or overwrite any slot */
+    set_block_world(300, 20, 100, helm_blk);
+    uint16_t helm65 = vf_rs_find(&g_rs, 0u, 300, 20, 100);
+    assert(helm65 != VF_RS_NONE);
+    assert(g_rs.port_slot[helm65] == VF_RS_PORT_NONE);
+    assert(g_rs.helm_slot_mask == ~0ULL);
+
+    /* Verify drum[0] and helm[0] write to independent port_out slots */
+    uint8_t d0_slot = g_rs.port_slot[drum_nids[0]];
+    uint8_t h0_slot = g_rs.port_slot[helm_nids[0]];
+    assert(d0_slot < 64u && h0_slot >= 64u);
+    g_rs.port_out[d0_slot][0] = 0x5Au;
+    vf_rs_helm_set_inputs(&g_rs, helm_nids[0], 1, 0, 0, 0, 0, 0, 0, 0);
+    assert(g_rs.port_out[d0_slot][0] == 0x5Au);
+    assert(g_rs.port_out[h0_slot][0] == 127u);
+
+    /* Free 32 helms (all even indices), verify mask & O(1) ctzll reuse */
+    for (int i = 0; i < 64; i += 2) {
+        int x = 200 + (i % 16) * 2;
+        int z = 100 + (i / 16) * 2;
+        set_block_world(x, 20, z, VF_ST_AIR);
+    }
+    assert(__builtin_popcountll(g_rs.helm_slot_mask) == 32);
+
+    /* Re-allocate 32 helms and verify all 32 slots are cleanly reclaimed */
+    for (int i = 0; i < 64; i += 2) {
+        int x = 200 + (i % 16) * 2;
+        int z = 100 + (i / 16) * 2;
+        set_block_world(x, 20, z, VF_CELL_PACK(helm_blk, 1u));
+        uint16_t nid = vf_rs_find(&g_rs, 0u, x, 20, z);
+        assert(nid != VF_RS_NONE);
+        assert(g_rs.port_slot[nid] >= VF_RS_HELM_SLOT_BASE && g_rs.port_slot[nid] < VF_RS_MAX_PORT_SLOTS);
+    }
+    assert(g_rs.helm_slot_mask == ~0ULL);
+
+    /* Clean up placed blocks */
+    set_block_world(300, 20, 100, VF_ST_AIR);
+    for (int i = 0; i < 64; ++i) {
+        set_block_world(100 + (i % 16) * 2, 20, 100 + (i / 16) * 2, VF_ST_AIR);
+        set_block_world(200 + (i % 16) * 2, 20, 100 + (i / 16) * 2, VF_ST_AIR);
+    }
+    assert(g_rs.helm_slot_mask == 0ULL);
+
+    printf("[PASS] test_multiport_bank_64_drums_64_helms (128 slots active, 65th rejected, 32 reused)\n");
+}
+
+/* ============================================================================
+ * 3. Helm: 4 Orientations x 6 Faces (24 checks), Opposing Keys, LMB/RMB, Release, Sleep
+ * ============================================================================ */
+static void test_helm_orientations_and_idle_sleep(void) {
+    static const uint8_t EXPECT_LUT[4][4] = {
+        { 0u, 2u, 3u, 1u }, /* facing 0 (N/-Z): Front=0, Right=2, Left=3, Back=1 */
+        { 1u, 3u, 2u, 0u }, /* facing 1 (S/+Z): Front=1, Right=3, Left=2, Back=0 */
+        { 2u, 1u, 0u, 3u }, /* facing 2 (E/+X): Front=2, Right=1, Left=0, Back=3 */
+        { 3u, 0u, 1u, 2u }  /* facing 3 (W/-X): Front=3, Right=0, Left=1, Back=2 */
+    };
+    static const int DX[6] = {  0,  0,  1, -1,  0,  0 };
+    static const int DY[6] = {  0,  0,  0,  0,  1, -1 };
+    static const int DZ[6] = { -1,  1,  0,  0,  0,  0 };
+
+    uint16_t helm_blk = find_blk_by_name("helm");
+    uint16_t bus_blk  = find_blk_by_name("redstone_bus");
+    assert(helm_blk != VF_ST_AIR && bus_blk != VF_ST_AIR);
+
+    int total_face_checks = 0;
+
+    for (uint8_t facing = 0u; facing < 4u; ++facing) {
+        reset_rs_clean();
+        const int cx = 30, cy = 30, cz = 30;
+        set_block_world(cx, cy, cz, VF_CELL_PACK(helm_blk, facing));
+        uint16_t hnid = vf_rs_find(&g_rs, 0u, cx, cy, cz);
+        assert(hnid != VF_RS_NONE);
+
+        uint16_t probes[6];
+        for (int f = 0; f < 6; ++f) {
+            set_block_world(cx + DX[f], cy + DY[f], cz + DZ[f], bus_blk);
+            probes[f] = vf_rs_find(&g_rs, 0u, cx + DX[f], cy + DY[f], cz + DZ[f]);
+            assert(probes[f] != VF_RS_NONE);
+        }
+
+        /* Drive all 4 distinct channels simultaneously: W(+127), A(-127), Space(+127), LMB(127) */
+        vf_rs_helm_set_inputs(&g_rs, hnid, 1, 0, 1, 0, 1, 0, 1, 0);
+        for (int t = 0; t < 3; ++t) vf_rs_step(&g_rs);
+
+        uint8_t pf = EXPECT_LUT[facing][0];
+        uint8_t pr = EXPECT_LUT[facing][1];
+        uint8_t pl = EXPECT_LUT[facing][2];
+        uint8_t pb = EXPECT_LUT[facing][3];
+
+        assert(g_rs.visual_power[probes[pf]] == (uint8_t)(int8_t)127);
+        assert(g_rs.visual_power[probes[pr]] == (uint8_t)(int8_t)-127);
+        assert(g_rs.visual_power[probes[pl]] == (uint8_t)(int8_t)127);
+        assert(g_rs.visual_power[probes[pb]] == 127u);
+        assert(g_rs.visual_power[probes[4]] == 0u); /* +Y dead */
+        assert(g_rs.visual_power[probes[5]] == 0u); /* -Y dead */
+        total_face_checks += 6;
+
+        /* Opposite polarity + RMB: S(-127), D(+127), Shift(-127), RMB(255) */
+        vf_rs_helm_set_inputs(&g_rs, hnid, 0, 1, 0, 1, 0, 1, 0, 1);
+        for (int t = 0; t < 3; ++t) vf_rs_step(&g_rs);
+        assert(g_rs.visual_power[probes[pf]] == (uint8_t)(int8_t)-127);
+        assert(g_rs.visual_power[probes[pr]] == (uint8_t)(int8_t)127);
+        assert(g_rs.visual_power[probes[pl]] == (uint8_t)(int8_t)-127);
+        assert(g_rs.visual_power[probes[pb]] == 255u);
+        assert(g_rs.visual_power[probes[4]] == 0u);
+        assert(g_rs.visual_power[probes[5]] == 0u);
+
+        /* Opposing keys cancel to 0; LMB+RMB = 255 */
+        vf_rs_helm_set_inputs(&g_rs, hnid, 1, 1, 1, 1, 1, 1, 1, 1);
+        for (int t = 0; t < 3; ++t) vf_rs_step(&g_rs);
+        assert(g_rs.visual_power[probes[pf]] == 0u);
+        assert(g_rs.visual_power[probes[pr]] == 0u);
+        assert(g_rs.visual_power[probes[pl]] == 0u);
+        assert(g_rs.visual_power[probes[pb]] == 255u);
+
+        /* Idle sleep: settle, then re-send identical inputs -> active_mask MUST stay 0 */
+        for (int t = 0; t < 4; ++t) vf_rs_step(&g_rs);
+        assert(is_rs_idle());
+        vf_rs_helm_set_inputs(&g_rs, hnid, 1, 1, 1, 1, 1, 1, 1, 1);
+        assert(is_rs_idle());
+
+        /* Release: must immediately zero all 4 ports and wake island */
+        vf_rs_helm_release(&g_rs, hnid);
+        assert(!is_rs_idle());
+        for (int t = 0; t < 3; ++t) vf_rs_step(&g_rs);
+        for (int f = 0; f < 6; ++f) {
+            assert(g_rs.visual_power[probes[f]] == 0u);
+        }
+
+        /* Clean up */
+        set_block_world(cx, cy, cz, VF_ST_AIR);
+        for (int f = 0; f < 6; ++f) set_block_world(cx + DX[f], cy + DY[f], cz + DZ[f], VF_ST_AIR);
+    }
+    assert(total_face_checks == 24);
+    printf("[PASS] test_helm_orientations_and_idle_sleep (4x6=%d checks, opposing keys, release, active_mask==0)\n",
+           total_face_checks);
+}
+
+/* ============================================================================
+ * 4. IMU Sensor: 2000-case LCG Differential Fuzzing + Gimbal Lock + 6 Modes
+ * ============================================================================ */
+static void test_imu_quat_fuzz_and_6_modes(void) {
+    /* (a) 2000-case LCG differential fuzzing for vf_quat_to_euler_yxz */
+    uint32_t rng = 0xCAFEBABEu;
+    for (int i = 0; i < 2000; ++i) {
+        float yaw   = (lcg_unit_f(&rng) * 2.0f - 1.0f) * VF_PI_F;          /* [-pi, +pi] */
+        float pitch = (lcg_unit_f(&rng) * 2.0f - 1.0f) * (85.0f * VF_PI_F / 180.0f);
+        float roll  = (lcg_unit_f(&rng) * 2.0f - 1.0f) * VF_PI_F;          /* [-pi, +pi] */
+
+        float q1[4], q2[4], y2 = 0.0f, p2 = 0.0f, r2 = 0.0f;
+        build_yxz_quat(q1, yaw, pitch, roll);
+        vf_quat_to_euler_yxz(q1, &y2, &p2, &r2);
+        assert(isfinite(y2) && isfinite(p2) && isfinite(r2));
+        build_yxz_quat(q2, y2, p2, r2);
+        assert(quat_abs_dot(q1, q2) >= 0.9999f);
+        assert(approx_f(p2, pitch, 1e-3f));
+    }
+
+    /* (b) Gimbal lock at pitch = +90 deg and -90 deg */
+    const float gl_pitches[2] = { VF_PI_F * 0.5f, -VF_PI_F * 0.5f };
+    for (int k = 0; k < 2; ++k) {
+        for (int j = 0; j < 16; ++j) {
+            float yaw  = (float)(j - 8) * 0.35f;
+            float roll = (float)(j - 4) * 0.25f;
+            float q1[4], q2[4], y2 = 0.0f, p2 = 0.0f, r2 = 0.0f;
+            build_yxz_quat(q1, yaw, gl_pitches[k], roll);
+            vf_quat_to_euler_yxz(q1, &y2, &p2, &r2);
+            assert(isfinite(y2) && isfinite(p2) && isfinite(r2));
+            build_yxz_quat(q2, y2, p2, r2);
+            assert(quat_abs_dot(q1, q2) >= 0.9995f);
+        }
+    }
+
+    /* (c) Live 6-mode checkpoints on subspace body_id = 1 */
+    reset_rs_clean();
+    uint16_t bid = vf_body_alloc();
+    assert(bid == 1u);
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+
+    uint16_t imu_blk = find_blk_by_name("imu_sensor");
+    uint16_t bus_blk = find_blk_by_name("redstone_bus");
+    assert(imu_blk != VF_ST_AIR && bus_blk != VF_ST_AIR);
+
+    /* Place IMU at local (0,0,0) facing +Y (4), probe bus at (0,0,1) */
+    set_block_body(bid, 0, 0, 0, VF_CELL_PACK(imu_blk, 4u));
+    set_block_body(bid, 0, 0, 1, bus_blk);
+    uint16_t inid = vf_rs_find(&g_rs, bid, 0, 0, 0);
+    uint16_t pnid = vf_rs_find(&g_rs, bid, 0, 0, 1);
+    assert(inid != VF_RS_NONE && pnid != VF_RS_NONE);
+
+    /* Mode 0: ROLL (+45 -> +32, -45 -> -32, +90 -> +64, -90 -> -64, 0 -> 0) */
+    g_rs.param[inid] = 0u;
+    const float roll_deg[5] = { 0.0f, 45.0f, -45.0f, 90.0f, -90.0f };
+    const int8_t roll_exp[5] = { 0, 32, -32, 64, -64 };
+    for (int i = 0; i < 5; ++i) {
+        build_yxz_quat(g_bodies.quat[bid], 0.0f, 0.0f, roll_deg[i] * (VF_PI_F / 180.0f));
+        vf_subspace_step_imu();
+        rs_step_world();
+        assert((int8_t)g_rs.visual_power[pnid] == roll_exp[i]);
+    }
+
+    /* Mode 1: PITCH (+45 -> +32, -45 -> -32) */
+    g_rs.param[inid] = 1u;
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, 45.0f * (VF_PI_F / 180.0f), 0.0f);
+    vf_subspace_step_imu(); rs_step_world();
+    assert((int8_t)g_rs.visual_power[pnid] == 32);
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, -45.0f * (VF_PI_F / 180.0f), 0.0f);
+    vf_subspace_step_imu(); rs_step_world();
+    assert((int8_t)g_rs.visual_power[pnid] == -32);
+
+    /* Mode 2: YAW (0 -> 0, +90 -> 64, 180 -> 128, -90 -> 192) */
+    g_rs.param[inid] = 2u;
+    const float yaw_deg[4] = { 0.0f, 90.0f, 180.0f, -90.0f };
+    const uint8_t yaw_exp[4] = { 0u, 64u, 128u, 192u };
+    for (int i = 0; i < 4; ++i) {
+        build_yxz_quat(g_bodies.quat[bid], yaw_deg[i] * (VF_PI_F / 180.0f), 0.0f, 0.0f);
+        vf_subspace_step_imu(); rs_step_world();
+        assert(g_rs.visual_power[pnid] == yaw_exp[i]);
+    }
+
+    /* Mode 3: ALT (normal, negative clamp 0, high clamp 255, and world body_id=0) */
+    g_rs.param[inid] = 3u;
+    vf_quat_identity(g_bodies.quat[bid]);
+    g_bodies.pos[bid][1] = 64.0f; /* local wy=0 -> center 0.5 -> 64.5 -> floor(65.0) = 65 */
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 65u);
+    g_bodies.pos[bid][1] = -25.0f;
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 0u);
+    g_bodies.pos[bid][1] = 310.0f;
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 255u);
+
+    /* Static world IMU (body_id = 0) at wy = 120 -> ALT = 120 */
+    set_block_world(5, 120, 5, VF_CELL_PACK(imu_blk, 4u));
+    uint16_t w_inid = vf_rs_find(&g_rs, 0u, 5, 120, 5);
+    assert(w_inid != VF_RS_NONE);
+    g_rs.param[w_inid] = 3u;
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[w_inid] == 120u);
+    set_block_world(5, 120, 5, VF_ST_AIR);
+
+    /* Mode 4: SPEED (|v|=5.0 -> 20, |v|=100 -> clamp 255) */
+    g_rs.param[inid] = 4u;
+    g_bodies.vel[bid][0] = 3.0f; g_bodies.vel[bid][1] = 4.0f; g_bodies.vel[bid][2] = 0.0f;
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 20u);
+    g_bodies.vel[bid][0] = 100.0f; g_bodies.vel[bid][1] = 0.0f; g_bodies.vel[bid][2] = 0.0f;
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 255u);
+
+    /* Mode 5: GYRO (facing +Y=4): upright +1.0 rad/s -> +32; INVERTED (roll 180 deg) -> -32! */
+    g_rs.param[inid] = 5u;
+    vf_quat_identity(g_bodies.quat[bid]);
+    g_bodies.ang_vel[bid][0] = 0.0f; g_bodies.ang_vel[bid][1] = 1.0f; g_bodies.ang_vel[bid][2] = 0.0f;
+    vf_subspace_step_imu(); rs_step_world();
+    assert((int8_t)g_rs.visual_power[pnid] == 32);
+
+    /* Roll body 180 deg around Z -> local +Y now points along world -Y -> sign MUST flip! */
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, 0.0f, VF_PI_F);
+    vf_subspace_step_imu(); rs_step_world();
+    assert((int8_t)g_rs.visual_power[pnid] == -32);
+
+    /* Saturation clamp at +-127 */
+    g_bodies.ang_vel[bid][1] = -20.0f; /* inverted * -20 = +20 rad/s -> +640 -> clamp +127 */
+    vf_subspace_step_imu(); rs_step_world();
+    assert((int8_t)g_rs.visual_power[pnid] == 127);
+
+    /* Z-axis sign regression: facing=0 (N, -Z) -> -64 (192u), facing=1 (S, +Z) -> +64 (64u) at ang_vel=(0,0,+2.0) */
+    vf_quat_identity(g_bodies.quat[bid]);
+    g_bodies.ang_vel[bid][0] = 0.0f; g_bodies.ang_vel[bid][1] = 0.0f; g_bodies.ang_vel[bid][2] = 2.0f;
+    g_rs.facing[inid] = 0u; /* N (-Z) */
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 192u && (int8_t)g_rs.visual_power[pnid] == -64);
+    g_rs.facing[inid] = 1u; /* S (+Z) */
+    vf_subspace_step_imu(); rs_step_world();
+    assert(g_rs.visual_power[pnid] == 64u && (int8_t)g_rs.visual_power[pnid] == 64);
+
+    /* Idle sleep: unchanged state must keep active_mask == 0 */
+    for (int t = 0; t < 4; ++t) vf_rs_step(&g_rs);
+    assert(is_rs_idle());
+    vf_subspace_step_imu();
+    assert(is_rs_idle());
+
+    printf("[PASS] test_imu_quat_fuzz_and_6_modes (2000 LCG + 32 gimbal-lock + 6 modes + inverted gyro)\n");
+}
+
+/* ============================================================================
+ * 5. Closed-Loop Autopilot: IMU (ROLL) -> Babbage Drum -> hinge_360 Motor
+ * ============================================================================ */
+static void test_closed_loop_autopilot(void) {
+    reset_rs_clean();
+    uint16_t anchor_id = find_blk_by_name("subspace_anchor");
+    uint16_t imu_id    = find_blk_by_name("imu_sensor");
+    uint16_t drum_id   = find_blk_by_name("babbage_drum");
+    uint16_t hinge_id  = find_blk_by_name("hinge_360");
+    assert(anchor_id != VF_ST_AIR && imu_id != VF_ST_AIR &&
+           drum_id != VF_ST_AIR && hinge_id != VF_ST_AIR);
+
+    /* Craft on body_id = 1:
+     *   (0, 0, -1): imu_sensor (Mode 0 = ROLL) -> feeds Drum North port (0 = -Z)
+     *   (0, 0,  0): babbage_drum              -> reads port 0, outputs -R1 on South port (1 = +Z)
+     *   (0, 0, +1): hinge_360 (MOTOR mode)    -> driven by Drum South port */
+    uint16_t bid = vf_body_alloc();
+    assert(bid == 1u);
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+
+    set_block_body(bid, 0, 1,  0, anchor_id);
+    set_block_body(bid, 0, 0, -1, VF_CELL_PACK(imu_id, 4u));
+    set_block_body(bid, 0, 0,  0, drum_id);
+    set_block_body(bid, 0, 0,  1, VF_CELL_PACK(hinge_id, 4u));
+
+    uint16_t inid = vf_rs_find(&g_rs, bid, 0, 0, -1);
+    uint16_t dnid = vf_rs_find(&g_rs, bid, 0, 0,  0);
+    uint16_t hnid = vf_rs_find(&g_rs, bid, 0, 0,  1);
+    assert(inid != VF_RS_NONE && dnid != VF_RS_NONE && hnid != VF_RS_NONE);
+    g_rs.param[inid] = 0u; /* ROLL mode */
+
+    /* Locate hinge child body and switch to VF_HINGE_MODE_MOTOR */
+    uint16_t cbid = 0u;
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == hnid) {
+            cbid = i; break;
+        }
+    }
+    assert(cbid > 0u);
+    assert(vf_body_toggle_hinge_mode(hnid) == VF_HINGE_MODE_MOTOR);
+
+    /* Program Babbage Drum: R0 = 0; loop: R1 = IN(port 0); R2 = R0 - R1; OUT(port 1, R2); JMP loop */
+    uint8_t d   = g_rs.drum_id[dnid];
+    uint8_t cid = g_bb_drums.card_id[d];
+    assert(d < VF_BB_MAX_DRUMS && cid > 0u);
+    g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 0u);
+    g_bb_cards.code[cid][1] = vf_bb_enc_in(1u, 0u);
+    g_bb_cards.code[cid][2] = vf_bb_enc_alu(VF_BB_OP_SUB, 2u, 0u, 0u, 1u);
+    g_bb_cards.code[cid][3] = vf_bb_enc_out(1u, 2u, 0u, 0u);
+    g_bb_cards.code[cid][4] = vf_bb_enc_jmp(1u);
+    vf_bb_drum_reset(&g_bb_drums, d);
+
+    const float DT = 1.0f / 64.0f;
+
+    /* Case A: Roll = +45 deg (+32) -> Drum outputs -32 -> hinge rotates CCW (angle decreases from pi) */
+    g_bodies.joint_angle[cbid] = VF_PI_F;
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, 0.0f, 45.0f * (VF_PI_F / 180.0f));
+    for (int t = 0; t < 20; ++t) {
+        vf_subspace_step_imu();
+        rs_step_world();
+        vf_body_step_all(DT);
+    }
+    assert((int8_t)g_rs.visual_power[inid] == 32);
+    assert((int8_t)g_rs.visual_power[hnid] == -32);
+    assert(g_bodies.joint_angle[cbid] < VF_PI_F - 0.1f);
+
+    /* Case B: Roll = -45 deg (-32) -> Drum outputs +32 -> hinge rotates CW (angle increases from pi) */
+    g_bodies.joint_angle[cbid] = VF_PI_F;
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, 0.0f, -45.0f * (VF_PI_F / 180.0f));
+    for (int t = 0; t < 20; ++t) {
+        vf_subspace_step_imu();
+        rs_step_world();
+        vf_body_step_all(DT);
+    }
+    assert((int8_t)g_rs.visual_power[inid] == -32);
+    assert((int8_t)g_rs.visual_power[hnid] == 32);
+    assert(g_bodies.joint_angle[cbid] > VF_PI_F + 0.1f);
+
+    /* Case C: Roll = 0 deg (0) -> Drum outputs 0 -> hinge stops completely */
+    build_yxz_quat(g_bodies.quat[bid], 0.0f, 0.0f, 0.0f);
+    for (int t = 0; t < 4; ++t) { vf_subspace_step_imu(); rs_step_world(); }
+    assert((int8_t)g_rs.visual_power[hnid] == 0);
+    float locked_angle = g_bodies.joint_angle[cbid];
+    for (int t = 0; t < 16; ++t) {
+        vf_subspace_step_imu();
+        rs_step_world();
+        vf_body_step_all(DT);
+    }
+    assert(approx_f(g_bodies.joint_angle[cbid], locked_angle, 1e-6f));
+
+    printf("[PASS] test_closed_loop_autopilot (IMU->Drum->Hinge Motor at +45/-45/0 deg)\n");
+}
+
+/* ============================================================================
+ * 6. AVX1 vs Scalar Bit-Exact Procedural Texture Parity (HELM & IMU)
+ * ============================================================================ */
+static void test_avx1_scalar_texture_parity(void) {
+    const uint32_t layers[2] = { VF_RS8B_TEX_HELM, VF_RS8B_TEX_IMU };
+    uint8_t buf_simd[16u * 16u * 4u];
+    uint8_t buf_scal[16u * 16u * 4u];
+
+    for (int i = 0; i < 2; ++i) {
+        memset(buf_simd, 0xAA, sizeof(buf_simd));
+        memset(buf_scal, 0x55, sizeof(buf_scal));
+        vf_bb_gen_tex16(layers[i], buf_simd);
+        vf_bb_gen_tex16_scalar(layers[i], buf_scal);
+        assert(memcmp(buf_simd, buf_scal, sizeof(buf_simd)) == 0);
+
+        /* Verify non-trivial procedural pattern (multiple distinct pixel colors, opaque alpha) */
+        int distinct = 0;
+        for (size_t p = 0; p < 256u; ++p) {
+            assert(buf_simd[p * 4u + 3u] == 255u);
+            if (p > 0u && memcmp(&buf_simd[p * 4u], &buf_simd[0], 4u) != 0) distinct++;
+        }
+        assert(distinct > 64);
+    }
+    printf("[PASS] test_avx1_scalar_texture_parity (HELM=%u, IMU=%u bit-exact)\n",
+           VF_RS8B_TEX_HELM, VF_RS8B_TEX_IMU);
+}
+
+/* ============================================================================
+ * 7. L5 Headless Command `helm` + Save/Load Round-Trip
+ * ============================================================================ */
+static void test_cmd_helm_and_save_load(void) {
+    const char *save_path = "/tmp/vf_rs_helm_imu_test_save.vfs";
+    const char *vf_path   = "/tmp/vf_rs_helm_imu_cmd.vf";
+    unlink(save_path);
+    unlink(vf_path);
+
+    vf_stone_init(1u, 2u, 3u, save_path);
+    reset_rs_clean();
+
+    uint16_t helm_blk = find_blk_by_name("helm");
+    uint16_t imu_blk  = find_blk_by_name("imu_sensor");
+    uint16_t bus_blk  = find_blk_by_name("redstone_bus");
+    assert(helm_blk != VF_ST_AIR && imu_blk != VF_ST_AIR && bus_blk != VF_ST_AIR);
+
+    /* Place helm (facing 0=N) at (40, 10, 40) + probe at Front (40, 10, 39) */
+    set_block_world(40, 10, 40, VF_CELL_PACK(helm_blk, 0u));
+    set_block_world(40, 10, 39, bus_blk);
+    /* Place imu_sensor at (42, 10, 40) with mode 4 (SPEED) */
+    set_block_world(42, 10, 40, VF_CELL_PACK(imu_blk, 2u));
+    uint16_t inid = vf_rs_find(&g_rs, 0u, 42, 10, 40);
+    assert(inid != VF_RS_NONE);
+    g_rs.param[inid] = 4u;
+
+    /* Run headless command script: helm 40 10 40 1 0 0 0 0 0 0 0 (W=1) */
+    FILE *f = fopen(vf_path, "w");
+    assert(f != NULL);
+    fprintf(f,
+        "helm 40 10 40 1 0 0 0 0 0 0 0\n"
+        "tick 3\n"
+        "assert_sig 40 10 39 127\n"
+    );
+    fclose(f);
+    vf_cmd_reset_stats();
+    assert(vf_cmd_exec_file(vf_path) == 0);
+    assert(vf_cmd_drain_tick() > 0u);
+    assert(vf_cmd_get_fail_count() == 0u);
+    assert(vf_cmd_get_pass_count() == 1u);
+    unlink(vf_path);
+
+    /* Save world, clear state, reload, verify helm slot & imu mode restored */
+    vf_stone_save();
+    vf_stone_init(1u, 2u, 3u, save_path);
+    unlink(save_path);
+
+    uint16_t hnid2 = vf_rs_find(&g_rs, 0u, 40, 10, 40);
+    uint16_t inid2 = vf_rs_find(&g_rs, 0u, 42, 10, 40);
+    assert(hnid2 != VF_RS_NONE && inid2 != VF_RS_NONE);
+    assert(g_rs.port_slot[hnid2] >= VF_RS_HELM_SLOT_BASE && g_rs.port_slot[hnid2] < VF_RS_MAX_PORT_SLOTS);
+    assert(g_rs.helm_slot_mask != 0ULL);
+    assert(g_rs.param[inid2] == 4u);
+
+    /* Verify restored helm works immediately after reload */
+    vf_rs_helm_set_inputs(&g_rs, hnid2, 0, 1, 0, 0, 0, 0, 0, 0); /* S = -127 */
+    for (int t = 0; t < 3; ++t) rs_step_world();
+    uint16_t pnid2 = vf_rs_find(&g_rs, 0u, 40, 10, 39);
+    assert(pnid2 != VF_RS_NONE && g_rs.visual_power[pnid2] == (uint8_t)(int8_t)-127);
+
+    printf("[PASS] test_cmd_helm_and_save_load\n");
+}
+
+int main(void) {
+    vf_stone_init(1u, 2u, 3u, NULL);
+
+    test_8bit_bridge_and_16block_wire();
+    test_multiport_bank_64_drums_64_helms();
+    test_helm_orientations_and_idle_sleep();
+    test_imu_quat_fuzz_and_6_modes();
+    test_closed_loop_autopilot();
+    test_avx1_scalar_texture_parity();
+    test_cmd_helm_and_save_load();
+
+    vf_cmd_shutdown();
+    printf("=== ALL rs_helm_imu_test CHECKS PASSED ===\n");
+    return 0;
+}
+</file>
+
+<file path="voxelflow/engine_src/tests/subspace_actuators_test.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_stone_world.h"
+#include "vf_app_internal.h"
+#include "vf_subspace.h"
+#include "vf_cmd.h"
+#include "vf_babbage.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+static int approx_f(float a, float b, float eps) { return fabsf(a - b) <= eps; }
+
+static uint32_t lcg_next(uint32_t *st) {
+    *st = (*st) * 1664525u + 1013904223u;
+    return *st;
+}
+
+static float lcg_range(uint32_t *st, float lo, float hi) {
+    float u = (float)(lcg_next(st) >> 8u) * (1.0f / 16777216.0f);
+    return lo + u * (hi - lo);
+}
+
+static void reset_all(void) {
+    vf_rs_init(&g_rs);
+    vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
+    vf_body_init();
+    vf_subspace_aero_init();
+    vf_subspace_coupler_init();
+    g_seated_helm_nid = VF_RS_NONE;
+    g_helm_lmb = 0u;
+    g_helm_rmb_ticks = 0u;
+}
+
+static uint16_t find_child_by_rs_nid(uint16_t nid) {
+    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == nid)
+            return i;
+    }
+    return 0u;
+}
+
+/* ============================================================================
+ * 1. linear_slider: POS & VEL modes, all 6 facings, depth-2 (root->slider->hinge)
+ * ============================================================================ */
+static void test_linear_slider_and_depth2(void) {
+    const float DT = 1.0f / 64.0f;
+    uint16_t slider_blk = find_blk_by_name("linear_slider");
+    uint16_t hinge_blk  = find_blk_by_name("hinge_360");
+    uint16_t imu_blk    = find_blk_by_name("imu_sensor");
+    assert(slider_blk != VF_ST_AIR && hinge_blk != VF_ST_AIR && imu_blk != VF_ST_AIR);
+
+    /* (a) POS mode across all 6 facings (including 0=-Z, 1=+Z): 0 -> 0.0, 127 -> ~7.97, 255 -> 16.0 */
+    for (uint8_t f = 0u; f < 6u; ++f) {
+        reset_all();
+        uint16_t root = vf_body_alloc();
+        assert(root == 1u);
+        g_bodies.flags[root] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+        g_bodies.pos[root][0] = 10.0f; g_bodies.pos[root][1] = 20.0f; g_bodies.pos[root][2] = 30.0f;
+
+        set_block_body(root, 0, 0, 0, VF_CELL_PACK(slider_blk, f));
+        set_block_body(root, 0, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+        uint16_t snid = vf_rs_find(&g_rs, root, 0, 0, 0);
+        uint16_t dnid = vf_rs_find(&g_rs, root, 0, 1, 0);
+        assert(snid != VF_RS_NONE && dnid != VF_RS_NONE);
+        uint16_t cbid = find_child_by_rs_nid(snid);
+        assert(cbid > 0u && g_bodies.joint_type[cbid] == VF_JOINT_SLIDER);
+        assert(g_bodies.joint_mode[cbid] == VF_SLIDER_MODE_POS);
+
+        float av[3];
+        vf_rs_facing_vec3(f, av);
+        float base_pos[3] = { g_bodies.pos[cbid][0], g_bodies.pos[cbid][1], g_bodies.pos[cbid][2] };
+
+        /* val = 127 -> target = 127 * 16 / 255 = 7.9686 */
+        g_rs.ext_input[dnid] = 127u;
+        vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+        for (int t = 0; t < 96; ++t) { rs_step_world(); vf_body_step_all(DT); }
+        float exp127 = 127.0f * (16.0f / 255.0f);
+        assert(approx_f(g_bodies.joint_pos[cbid], exp127, 1e-3f));
+        for (int k = 0; k < 3; ++k) {
+            assert(approx_f(g_bodies.pos[cbid][k], base_pos[k] + av[k] * exp127, 1e-3f));
+        }
+        /* No relative rotation */
+        assert(approx_f(g_bodies.quat[cbid][3], 1.0f, 1e-5f));
+
+        /* val = 255 -> 16.0 exactly */
+        g_rs.ext_input[dnid] = 255u;
+        vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+        for (int t = 0; t < 128; ++t) { rs_step_world(); vf_body_step_all(DT); }
+        assert(approx_f(g_bodies.joint_pos[cbid], 16.0f, 1e-4f));
+
+        /* val = 0 -> 0.0 exactly */
+        g_rs.ext_input[dnid] = 0u;
+        vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+        for (int t = 0; t < 160; ++t) { rs_step_world(); vf_body_step_all(DT); }
+        assert(approx_f(g_bodies.joint_pos[cbid], 0.0f, 1e-4f));
+    }
+
+    /* (b) VEL mode: 0 = dead stop, +127 = extend to hard clamp 16.0, -127 = retract to hard clamp 0.0 */
+    reset_all();
+    uint16_t root = vf_body_alloc();
+    g_bodies.flags[root] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+    set_block_body(root, 0, 0, 0, VF_CELL_PACK(slider_blk, 2u)); /* +X */
+    set_block_body(root, 0, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+    uint16_t snid = vf_rs_find(&g_rs, root, 0, 0, 0);
+    uint16_t dnid = vf_rs_find(&g_rs, root, 0, 1, 0);
+    uint16_t cbid = find_child_by_rs_nid(snid);
+    assert(vf_body_toggle_hinge_mode(snid) == VF_SLIDER_MODE_VEL);
+
+    g_rs.ext_input[dnid] = 0u;
+    for (int t = 0; t < 64; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_pos[cbid], 0.0f, 1e-6f));
+
+    g_rs.ext_input[dnid] = 127u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 200; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_pos[cbid], 16.0f, 1e-5f)); /* clamped at 16.0 */
+
+    g_rs.ext_input[dnid] = (uint8_t)(int8_t)-127;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 200; ++t) { rs_step_world(); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.joint_pos[cbid], 0.0f, 1e-5f)); /* clamped at 0.0 */
+
+    /* (c) Depth-2 hierarchy: root -> linear_slider (+X, stroke 8.0) -> hinge_360 (+Y, 90 deg) */
+    reset_all();
+    root = vf_body_alloc();
+    g_bodies.flags[root] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+    g_bodies.pos[root][0] = 5.0f; g_bodies.pos[root][1] = 10.0f; g_bodies.pos[root][2] = 15.0f;
+    set_block_body(root, 0, 0, 0, VF_CELL_PACK(slider_blk, 2u)); /* +X */
+    set_block_body(root, 0, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+    snid = vf_rs_find(&g_rs, root, 0, 0, 0);
+    dnid = vf_rs_find(&g_rs, root, 0, 1, 0);
+    uint16_t s_child = find_child_by_rs_nid(snid);
+    assert(s_child > 0u && g_bodies.depth[s_child] == 1u);
+
+    /* Attach hinge on s_child at local (0,0,0), axis = 4 (+Y) */
+    set_block_body(s_child, 0, 0, 0, VF_CELL_PACK(hinge_blk, 4u));
+    set_block_body(s_child, 1, 0, 0, VF_CELL_PACK(imu_blk, 0u));
+    uint16_t hnid  = vf_rs_find(&g_rs, s_child, 0, 0, 0);
+    uint16_t hdrv  = vf_rs_find(&g_rs, s_child, 1, 0, 0);
+    uint16_t gchild = find_child_by_rs_nid(hnid);
+    assert(gchild > 0u && g_bodies.depth[gchild] == 2u);
+
+    /* Extend slider to ~8.0 (val = 128 -> 8.03137) and rotate hinge to 90 deg (val = 64) */
+    g_rs.ext_input[dnid] = 128u;
+    g_rs.ext_input[hdrv] = 64u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    vf_rs_wake_island(&g_rs, g_rs.island_id[hdrv]);
+    for (int t = 0; t < 160; ++t) { rs_step_world(); vf_body_step_all(DT); }
+
+    float exp_stroke = 128.0f * (16.0f / 255.0f);
+    assert(approx_f(g_bodies.joint_pos[s_child], exp_stroke, 1e-3f));
+    assert(approx_f(g_bodies.joint_angle[gchild], VF_PI_F * 0.5f, 1e-3f));
+    /* World pos of s_child: root(5,10,15) + pivot_parent(1.5 + stroke, 0.5, 0.5) - pivot_child(0.5,0.5,0.5) */
+    assert(approx_f(g_bodies.pos[s_child][0], 5.0f + 1.0f + exp_stroke, 1e-3f));
+    assert(approx_f(g_bodies.pos[s_child][1], 10.0f, 1e-3f));
+    assert(approx_f(g_bodies.pos[s_child][2], 15.0f, 1e-3f));
+    /* World pos of gchild: s_child + pivot_parent(0.5, 1.5, 0.5) - rot90Y(0.5, 0.5, 0.5) */
+    float rot_pc[3], q90[4];
+    const float ay[3] = { 0.0f, 1.0f, 0.0f };
+    vf_quat_from_axis_angle(q90, ay, VF_PI_F * 0.5f);
+    const float pc[3] = { 0.5f, 0.5f, 0.5f };
+    vf_quat_rot_vec3(rot_pc, q90, pc);
+    assert(approx_f(g_bodies.pos[gchild][0], g_bodies.pos[s_child][0] + 0.5f - rot_pc[0], 1e-3f));
+    assert(approx_f(g_bodies.pos[gchild][1], g_bodies.pos[s_child][1] + 1.5f - rot_pc[1], 1e-3f));
+    assert(approx_f(g_bodies.pos[gchild][2], g_bodies.pos[s_child][2] + 0.5f - rot_pc[2], 1e-3f));
+    assert(approx_f(fabsf(g_bodies.quat[gchild][1]), sinf(VF_PI_F * 0.25f), 1e-3f));
+    assert(approx_f(fabsf(g_bodies.quat[gchild][3]), cosf(VF_PI_F * 0.25f), 1e-3f));
+
+    printf("[PASS] test_linear_slider_and_depth2 (POS 6 facings, VEL clamp 0..16, root->slider->hinge)\n");
+}
+
+/* ============================================================================
+ * 2. propeller: int8_t sign, torque r x F, 640-tick clamp stress, AVX1 vs Scalar
+ * ============================================================================ */
+static void test_propeller_and_simd_parity(void) {
+    const float DT = 1.0f / 64.0f;
+    uint16_t prop_blk = find_blk_by_name("propeller");
+    uint16_t imu_blk  = find_blk_by_name("imu_sensor");
+    assert(prop_blk != VF_ST_AIR && imu_blk != VF_ST_AIR);
+
+    /* (a) Centered propeller facing 0 (-Z): 0 -> still, +127 -> -Z, -127 -> +Z */
+    reset_all();
+    uint16_t bid = vf_body_alloc();
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[bid][1] = 200.0f;
+    g_bodies.mass[bid] = 400.0f; g_bodies.inv_mass[bid] = 1.0f / 400.0f;
+    g_bodies.com[bid][0] = 0.5f; g_bodies.com[bid][1] = 0.5f; g_bodies.com[bid][2] = 0.5f;
+    g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f / 400.0f;
+
+    set_block_body(bid, 0, 0, 0, VF_CELL_PACK(prop_blk, 0u)); /* N (-Z) */
+    set_block_body(bid, 0, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+    uint16_t dnid = vf_rs_find(&g_rs, bid, 0, 1, 0);
+
+    /* sig = 0 -> vz == 0 */
+    g_rs.ext_input[dnid] = 0u;
+    for (int t = 0; t < 16; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(approx_f(g_bodies.vel[bid][2], 0.0f, 1e-6f));
+
+    /* sig = +127 -> accelerates strictly in -Z */
+    g_rs.ext_input[dnid] = 127u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.vel[bid][2] < -2.0f);
+
+    /* sig = -127 -> reverses toward +Z */
+    g_bodies.vel[bid][2] = 0.0f;
+    g_rs.ext_input[dnid] = (uint8_t)(int8_t)-127;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.vel[bid][2] > 2.0f);
+
+    /* (b) Offset propeller at +3 X, thrust -Z -> r x F = (+3,0,0) x (0,0,-F) = (0, +3F, 0) -> ang_vel[1] > 0! */
+    reset_all();
+    bid = vf_body_alloc();
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[bid][1] = 200.0f;
+    g_bodies.mass[bid] = 400.0f; g_bodies.inv_mass[bid] = 1.0f / 400.0f;
+    g_bodies.com[bid][0] = 0.5f; g_bodies.com[bid][1] = 0.5f; g_bodies.com[bid][2] = 0.5f;
+    g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f / 400.0f;
+
+    set_block_body(bid, 3, 0, 0, VF_CELL_PACK(prop_blk, 0u)); /* lever +3 X, thrust -Z */
+    set_block_body(bid, 3, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+    dnid = vf_rs_find(&g_rs, bid, 3, 1, 0);
+    g_rs.ext_input[dnid] = 127u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+
+    for (int t = 0; t < 8; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.ang_vel[bid][1] > 0.5f);
+
+    /* (c) 640-tick (10s) asymmetric full-throttle stress: zero NaN/Inf, |vel| <= 80, |ang_vel| <= 6 */
+    for (int t = 0; t < 640; ++t) {
+        g_bodies.pos[bid][1] = 200.0f; /* keep airborne */
+        rs_step_world();
+        vf_subspace_step_aero(DT);
+        vf_body_step_all(DT);
+        float vmag = sqrtf(g_bodies.vel[bid][0]*g_bodies.vel[bid][0] +
+                           g_bodies.vel[bid][1]*g_bodies.vel[bid][1] +
+                           g_bodies.vel[bid][2]*g_bodies.vel[bid][2]);
+        float wmag = sqrtf(g_bodies.ang_vel[bid][0]*g_bodies.ang_vel[bid][0] +
+                           g_bodies.ang_vel[bid][1]*g_bodies.ang_vel[bid][1] +
+                           g_bodies.ang_vel[bid][2]*g_bodies.ang_vel[bid][2]);
+        assert(isfinite(vmag) && isfinite(wmag));
+        assert(vmag <= 80.001f && wmag <= 6.001f);
+    }
+
+    /* (d) Differential SIMD AVX1 vs Scalar across 1000 random configs + edge tails */
+    const uint32_t TAIL_SIZES[8] = { 1u, 7u, 8u, 9u, 15u, 17u, 63u, 65u };
+    uint32_t rng = 0xDEADBEEFu;
+    float rx[72], ry[72], rz[72], dx[72], dy[72], dz[72], th[72];
+    float fx_s[72], fy_s[72], fz_s[72], tx_s[72], ty_s[72], tz_s[72];
+    float fx_v[72], fy_v[72], fz_v[72], tx_v[72], ty_v[72], tz_v[72];
+
+    for (int tc = 0; tc < 1000; ++tc) {
+        uint32_t n = (tc < 8) ? TAIL_SIZES[tc] : (1u + (lcg_next(&rng) % 65u));
+        for (uint32_t i = 0u; i < n; ++i) {
+            rx[i] = lcg_range(&rng, -16.0f, 16.0f);
+            ry[i] = lcg_range(&rng, -16.0f, 16.0f);
+            rz[i] = lcg_range(&rng, -16.0f, 16.0f);
+            dx[i] = lcg_range(&rng, -1.0f, 1.0f);
+            dy[i] = lcg_range(&rng, -1.0f, 1.0f);
+            dz[i] = lcg_range(&rng, -1.0f, 1.0f);
+            th[i] = lcg_range(&rng, -4000.0f, 4000.0f);
+        }
+        vf_subspace_aero_eval_propellers_scalar(n, rx, ry, rz, dx, dy, dz, th, fx_s, fy_s, fz_s, tx_s, ty_s, tz_s);
+        vf_subspace_aero_eval_propellers(n, rx, ry, rz, dx, dy, dz, th, fx_v, fy_v, fz_v, tx_v, ty_v, tz_v);
+        for (uint32_t i = 0u; i < n; ++i) {
+            assert(approx_f(fx_s[i], fx_v[i], 1e-3f));
+            assert(approx_f(fy_s[i], fy_v[i], 1e-3f));
+            assert(approx_f(fz_s[i], fz_v[i], 1e-3f));
+            assert(approx_f(tx_s[i], tx_v[i], 1e-3f));
+            assert(approx_f(ty_s[i], ty_v[i], 1e-3f));
+            assert(approx_f(tz_s[i], tz_v[i], 1e-3f));
+        }
+    }
+
+    printf("[PASS] test_propeller_and_simd_parity (sign, r x F, 640-tick clamps, 1000 AVX1 vs Scalar)\n");
+}
+
+/* ============================================================================
+ * 3. lift_balloon: hover, climb, descend, overload fall, pendulum stabilization
+ * ============================================================================ */
+static void test_lift_balloon_physics(void) {
+    const float DT = 1.0f / 64.0f;
+    uint16_t bal_blk = find_blk_by_name("lift_balloon");
+    uint16_t imu_blk = find_blk_by_name("imu_sensor");
+    assert(bal_blk != VF_ST_AIR && imu_blk != VF_ST_AIR);
+
+    /* (a) Hover (sig=0), climb (sig=+127), descend (sig=-127) */
+    reset_all();
+    uint16_t bid = vf_body_alloc();
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[bid][1] = 100.0f;
+    g_bodies.mass[bid] = 300.0f; g_bodies.inv_mass[bid] = 1.0f / 300.0f; /* weight = 2943 N < 3500 N cap */
+    g_bodies.com[bid][0] = 0.5f; g_bodies.com[bid][1] = 0.5f; g_bodies.com[bid][2] = 0.5f;
+    g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f / 300.0f;
+
+    set_block_body(bid, 0, 0, 0, bal_blk);
+    set_block_body(bid, 1, 0, 0, VF_CELL_PACK(imu_blk, 0u));
+    uint16_t dnid = vf_rs_find(&g_rs, bid, 1, 0, 0);
+
+    g_rs.ext_input[dnid] = 0u;
+    for (int t = 0; t < 128; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(fabsf(g_bodies.vel[bid][1]) < 0.05f);
+    assert(approx_f(g_bodies.pos[bid][1], 100.0f, 0.2f));
+
+    g_rs.ext_input[dnid] = 127u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.vel[bid][1] > 1.0f && g_bodies.pos[bid][1] > 100.5f);
+
+    g_bodies.vel[bid][1] = 0.0f;
+    g_rs.ext_input[dnid] = (uint8_t)(int8_t)-127;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.vel[bid][1] < -1.0f);
+
+    /* (b) Overload: 1 balloon on 2000 kg craft (weight 19620 N > 3500 N cap) MUST fall! */
+    reset_all();
+    bid = vf_body_alloc();
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[bid][1] = 100.0f;
+    g_bodies.mass[bid] = 2000.0f; g_bodies.inv_mass[bid] = 1.0f / 2000.0f;
+    g_bodies.com[bid][0] = 0.5f; g_bodies.com[bid][1] = 0.5f; g_bodies.com[bid][2] = 0.5f;
+    g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f / 2000.0f;
+    set_block_body(bid, 0, 0, 0, bal_blk);
+    for (int t = 0; t < 64; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert(g_bodies.vel[bid][1] < -2.0f && g_bodies.pos[bid][1] < 97.0f);
+
+    /* (c) Pendulum stabilization: balloon at +4 Y above CoM, initial 30 deg roll -> reduces toward 0 */
+    reset_all();
+    bid = vf_body_alloc();
+    g_bodies.flags[bid] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[bid][1] = 100.0f;
+    g_bodies.mass[bid] = 300.0f; g_bodies.inv_mass[bid] = 1.0f / 300.0f;
+    g_bodies.com[bid][0] = 0.5f; g_bodies.com[bid][1] = 0.5f; g_bodies.com[bid][2] = 0.5f;
+    g_bodies.inv_inertia[bid][0] = g_bodies.inv_inertia[bid][1] = g_bodies.inv_inertia[bid][2] = 1.0f / 2000.0f;
+    set_block_body(bid, 0, 4, 0, bal_blk);
+    vf_body_set_rot_euler(bid, 0.0f, 0.0f, 30.0f);
+    float y0, p0, r0;
+    vf_quat_to_euler_yxz(g_bodies.quat[bid], &y0, &p0, &r0);
+    for (int t = 0; t < 128; ++t) { rs_step_world(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    float y1, p1, r1;
+    vf_quat_to_euler_yxz(g_bodies.quat[bid], &y1, &p1, &r1);
+    assert(fabsf(r1) < fabsf(r0) * 0.5f);
+
+    printf("[PASS] test_lift_balloon_physics (hover, climb, descend, overload fall, pendulum %.1f->%.1f deg)\n",
+           r0 * 180.0f / VF_PI_F, r1 * 180.0f / VF_PI_F);
+}
+
+/* ============================================================================
+ * 4. coupler + auto-bridges vf_rs_bridge_t (world-0 lock, body-to-body, 0 self-latch)
+ * ============================================================================ */
+static void test_coupler_and_auto_bridges(void) {
+    const float DT = 1.0f / 64.0f;
+    uint16_t cpl_blk = find_blk_by_name("coupler");
+    uint16_t bus_blk = find_blk_by_name("redstone_bus");
+    uint16_t imu_blk = find_blk_by_name("imu_sensor");
+    assert(cpl_blk != VF_ST_AIR && bus_blk != VF_ST_AIR && imu_blk != VF_ST_AIR);
+
+    /* (a) World-0 docking: sig > 0 locks VF_BODY_F_COUPLED (no fall); sig = 0 releases & falls */
+    reset_all();
+    set_block_world(50, 20, 50, VF_ST_STONE);
+    uint16_t ba = vf_body_alloc();
+    g_bodies.flags[ba] = VF_BODY_F_ACTIVE;
+    g_bodies.pos[ba][0] = 50.0f; g_bodies.pos[ba][1] = 21.0f; g_bodies.pos[ba][2] = 50.0f;
+    g_bodies.mass[ba] = 200.0f; g_bodies.inv_mass[ba] = 1.0f / 200.0f;
+
+    set_block_body(ba, 0, 0, 0, VF_CELL_PACK(cpl_blk, 5u)); /* facing -Y toward (50,20,50) stone */
+    set_block_body(ba, 0, 1, 0, VF_CELL_PACK(imu_blk, 0u));
+    uint16_t dnid = vf_rs_find(&g_rs, ba, 0, 1, 0);
+    g_rs.ext_input[dnid] = 100u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_couplers(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert((g_bodies.flags[ba] & VF_BODY_F_COUPLED) != 0u);
+    assert(approx_f(g_bodies.pos[ba][1], 21.0f, 1e-3f));
+
+    /* Release coupler -> falls under gravity */
+    g_rs.ext_input[dnid] = 0u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[dnid]);
+    for (int t = 0; t < 32; ++t) { rs_step_world(); vf_subspace_step_couplers(); vf_subspace_step_aero(DT); vf_body_step_all(DT); }
+    assert((g_bodies.flags[ba] & VF_BODY_F_COUPLED) == 0u);
+    assert(g_bodies.pos[ba][1] < 20.5f);
+    set_block_world(50, 20, 50, VF_ST_AIR);
+
+    /* (b) Body-to-body docking + 8-bit auto-bridge (213 -> 213 -> 0 without self-latch!)
+     *     + second independent coupler bridge stays intact when first uncouples! */
+    reset_all();
+    ba = vf_body_alloc();
+    uint16_t bb = vf_body_alloc();
+    uint16_t bc = vf_body_alloc();
+    uint16_t bd = vf_body_alloc();
+    g_bodies.flags[ba] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+    g_bodies.flags[bb] = VF_BODY_F_ACTIVE;
+    g_bodies.flags[bc] = VF_BODY_F_ACTIVE | VF_BODY_F_LOCKED;
+    g_bodies.flags[bd] = VF_BODY_F_ACTIVE;
+
+    /* Pair 1: A at (10,50,10) facing +X(2), B at (11,50,10) facing -X(3) */
+    g_bodies.pos[ba][0] = 10.0f; g_bodies.pos[ba][1] = 50.0f; g_bodies.pos[ba][2] = 10.0f;
+    g_bodies.pos[bb][0] = 11.0f; g_bodies.pos[bb][1] = 50.0f; g_bodies.pos[bb][2] = 10.0f;
+    set_block_body(ba, 0, 0, 0, VF_CELL_PACK(cpl_blk, 2u)); /* +X */
+    set_block_body(ba, -1, 0, 0, VF_CELL_PACK(imu_blk, 0u)); /* coupler power (back face -X) */
+    set_block_body(ba, 0, 0, 1, bus_blk);                   /* side data bus A */
+    set_block_body(ba, 0, 0, 2, VF_CELL_PACK(imu_blk, 0u)); /* data driver A */
+
+    set_block_body(bb, 0, 0, 0, VF_CELL_PACK(cpl_blk, 3u)); /* -X */
+    set_block_body(bb, 0, 0, 1, bus_blk);                   /* side data bus B */
+
+    /* Pair 2 (independent): C at (30,50,10) facing +X(2), D at (31,50,10) facing -X(3) */
+    g_bodies.pos[bc][0] = 30.0f; g_bodies.pos[bc][1] = 50.0f; g_bodies.pos[bc][2] = 10.0f;
+    g_bodies.pos[bd][0] = 31.0f; g_bodies.pos[bd][1] = 50.0f; g_bodies.pos[bd][2] = 10.0f;
+    set_block_body(bc, 0, 0, 0, VF_CELL_PACK(cpl_blk, 2u));
+    set_block_body(bc, -1, 0, 0, VF_CELL_PACK(imu_blk, 0u));
+    set_block_body(bc, 0, 0, 1, bus_blk);
+    set_block_body(bc, 0, 0, 2, VF_CELL_PACK(imu_blk, 0u));
+    set_block_body(bd, 0, 0, 0, VF_CELL_PACK(cpl_blk, 3u));
+    set_block_body(bd, 0, 0, 1, bus_blk);
+
+    uint16_t pwr_a  = vf_rs_find(&g_rs, ba, -1, 0, 0);
+    uint16_t drv_a  = vf_rs_find(&g_rs, ba, 0, 0, 2);
+    uint16_t bus_b  = vf_rs_find(&g_rs, bb, 0, 0, 1);
+    uint16_t pwr_c  = vf_rs_find(&g_rs, bc, -1, 0, 0);
+    uint16_t drv_c  = vf_rs_find(&g_rs, bc, 0, 0, 2);
+    uint16_t bus_d  = vf_rs_find(&g_rs, bd, 0, 0, 1);
+    assert(pwr_a != VF_RS_NONE && drv_a != VF_RS_NONE && bus_b != VF_RS_NONE);
+    assert(pwr_c != VF_RS_NONE && drv_c != VF_RS_NONE && bus_d != VF_RS_NONE);
+
+    /* Engage both couplers and send 213u on A and 177u on C */
+    g_rs.ext_input[pwr_a] = 1u;   g_rs.ext_input[drv_a] = 213u;
+    g_rs.ext_input[pwr_c] = 1u;   g_rs.ext_input[drv_c] = 177u;
+    for (int t = 0; t < 4; ++t) { rs_step_world(); vf_subspace_step_couplers(); vf_body_step_all(DT); }
+    assert((g_bodies.flags[bb] & VF_BODY_F_COUPLED) != 0u);
+    assert((g_bodies.flags[bd] & VF_BODY_F_COUPLED) != 0u);
+    assert(g_rs.visual_power[bus_b] == 213u);
+    assert(g_rs.visual_power[bus_d] == 177u);
+
+    /* Drop A signal to 0 -> B MUST drop to 0 in <= 2 ticks (ZERO self-latch!) */
+    g_rs.ext_input[drv_a] = 0u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[drv_a]);
+    for (int t = 0; t < 2; ++t) { rs_step_world(); vf_subspace_step_couplers(); }
+    assert(g_rs.visual_power[bus_b] == 0u);
+
+    /* Raise A back to 213u, then uncouple A while A is still 213u -> B drops to 0, D stays 177u! */
+    g_rs.ext_input[drv_a] = 213u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[drv_a]);
+    for (int t = 0; t < 2; ++t) { rs_step_world(); vf_subspace_step_couplers(); }
+    assert(g_rs.visual_power[bus_b] == 213u);
+
+    g_rs.ext_input[pwr_a] = 0u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[pwr_a]);
+    for (int t = 0; t < 3; ++t) { rs_step_world(); vf_subspace_step_couplers(); }
+    assert((g_bodies.flags[bb] & VF_BODY_F_COUPLED) == 0u);
+    assert(g_rs.visual_power[bus_b] == 0u);
+    assert(g_rs.visual_power[bus_d] == 177u); /* Pair 2 untouched! */
+
+    printf("[PASS] test_coupler_and_auto_bridges (world-0 lock, 213->213->0 no self-latch, isolated uncouple)\n");
+}
+
+/* ============================================================================
+ * 5. Procedural Textures 1356..1359 (AVX1 vs Scalar) + Save/Load + Helm RMB Split
+ * ============================================================================ */
+static void test_textures_saveload_and_helm_rmb(void) {
+    /* (a) Bit-exact AVX1 vs Scalar parity for layers 1356..1359 */
+    uint8_t simd_px[1024], scal_px[1024];
+    for (uint32_t layer = VF_RS8B_TEX_SLIDER; layer <= VF_RS8B_TEX_BALLOON; ++layer) {
+        memset(simd_px, 0xAA, sizeof(simd_px));
+        memset(scal_px, 0x55, sizeof(scal_px));
+        vf_bb_gen_tex16(layer, simd_px);
+        vf_bb_gen_tex16_scalar(layer, scal_px);
+        assert(memcmp(simd_px, scal_px, sizeof(simd_px)) == 0);
+        int distinct = 0;
+        for (size_t p = 0; p < 256u; ++p) {
+            assert(simd_px[p * 4u + 3u] == 255u);
+            if (p > 0u && memcmp(&simd_px[p * 4u], &simd_px[0], 4u) != 0) distinct++;
+        }
+        assert(distinct > 32);
+    }
+
+    /* (b) Helm RMB split: looking straight -> fires RMB=255 (stays seated); pitch < -60 -> dismounts */
+    reset_all();
+    uint16_t helm_blk = find_blk_by_name("helm");
+    set_block_world(10, 10, 10, VF_CELL_PACK(helm_blk, 0u));
+    uint16_t hnid = vf_rs_find(&g_rs, 0u, 10, 10, 10);
+    assert(hnid != VF_RS_NONE);
+    g_seated_helm_nid = hnid;
+    g_hit_valid = 0;
+    g_last_pitch = 0.0f;
+    assert(vf_app_try_use_rmb() == 1);
+    assert(g_seated_helm_nid == hnid);
+    assert(g_helm_rmb_ticks == 4u);
+
+    g_last_pitch = -75.0f;
+    assert(vf_app_try_use_rmb() == 1);
+    assert(g_seated_helm_nid == VF_RS_NONE);
+    assert(g_helm_rmb_ticks == 0u);
+    set_block_world(10, 10, 10, VF_ST_AIR);
+
+    /* (c) VFS save/load round-trip with all 4 new actuator blocks */
+    const char *save_path = "/tmp/vf_subspace_actuators_save.vfs";
+    unlink(save_path);
+    vf_stone_init(1u, 2u, 3u, save_path);
+    reset_all();
+
+    set_block_world(60, 10, 60, VF_CELL_PACK(find_blk_by_name("linear_slider"), 2u));
+    set_block_world(62, 10, 60, VF_CELL_PACK(find_blk_by_name("coupler"), 1u));
+    set_block_world(64, 10, 60, VF_CELL_PACK(find_blk_by_name("propeller"), 0u));
+    set_block_world(66, 10, 60, VF_CELL_PACK(find_blk_by_name("lift_balloon"), 4u));
+    uint16_t cnid = vf_rs_find(&g_rs, 0u, 62, 10, 60);
+    assert(cnid != VF_RS_NONE);
+    g_rs.param[cnid] = 1u; /* RX mode */
+
+    vf_stone_save();
+    vf_stone_init(1u, 2u, 3u, save_path);
+    unlink(save_path);
+
+    assert(vf_rs_find(&g_rs, 0u, 60, 10, 60) != VF_RS_NONE);
+    assert(g_rs.kind[vf_rs_find(&g_rs, 0u, 60, 10, 60)] == VF_RS_KIND_SLIDER);
+    uint16_t cnid2 = vf_rs_find(&g_rs, 0u, 62, 10, 60);
+    assert(cnid2 != VF_RS_NONE && g_rs.kind[cnid2] == VF_RS_KIND_COUPLER && g_rs.param[cnid2] == 1u);
+    assert(g_rs.kind[vf_rs_find(&g_rs, 0u, 64, 10, 60)] == VF_RS_KIND_PROPELLER);
+    assert(g_rs.kind[vf_rs_find(&g_rs, 0u, 66, 10, 60)] == VF_RS_KIND_BALLOON);
+
+    printf("[PASS] test_textures_saveload_and_helm_rmb (tex 1356..1359 AVX1=scalar, RMB split, VFS round-trip)\n");
+}
+
+int main(void) {
+    vf_stone_init(1u, 2u, 3u, NULL);
+
+    test_linear_slider_and_depth2();
+    test_propeller_and_simd_parity();
+    test_lift_balloon_physics();
+    test_coupler_and_auto_bridges();
+    test_textures_saveload_and_helm_rmb();
+
+    vf_cmd_shutdown();
+    printf("=== ALL subspace_actuators_test CHECKS PASSED ===\n");
+    return 0;
+}
+</file>
+
+<file path="voxelflow/engine_src/tests/subspace_interact_test.c">
+#include "vf_app_internal.h"
+#include "vf_cmd.h"
+#include "vf_subspace.h"
+#include "vf_redstone.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static void init_clean_world(void) {
+    vf_stone_init(1, 2, 0, NULL);
+    vf_cmd_init();
+    g_creative_mode = 1;
+    /* Clear test arena */
+    for (int32_t y = 8; y <= 36; ++y)
+        for (int32_t z = -16; z <= 32; ++z)
+            for (int32_t x = -16; x <= 32; ++x)
+                set_block_world(x, y, z, VF_ST_AIR);
+    /* Build solid world-0 floor at y = 10 */
+    for (int32_t z = -16; z <= 32; ++z)
+        for (int32_t x = -16; x <= 32; ++x)
+            set_block_world(x, 10, z, VF_ST_STONE);
+}
+
+static void test_bus_opaque_casing(void) {
+    uint8_t rgba[16 * 16 * 4];
+    vf_bb_gen_tex16(VF_RS8B_TEX_BUS_OFF, rgba);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            assert(rgba[(y * 16 + x) * 4 + 3] == 255u);
+            assert(rgba[(y * 16 + (15 - x)) * 4 + 3] == 255u);
+        }
+    }
+    vf_bb_gen_tex16(VF_RS8B_TEX_BUS_ON, rgba);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            assert(rgba[(y * 16 + x) * 4 + 3] == 255u);
+            assert(rgba[(y * 16 + (15 - x)) * 4 + 3] == 255u);
+        }
+    }
+    printf("  [PASS] bus_opaque_casing\n");
+}
+
+static void test_raycast_and_deck_collision(void) {
+    uint16_t anchor = find_blk_by_name("subspace_anchor");
+    uint16_t helm   = find_blk_by_name("helm");
+    uint16_t planks = find_blk_by_name("oak_planks");
+    if (planks == VF_ST_AIR) planks = VF_ST_COBBLE;
+    assert(anchor != VF_ST_AIR && helm != VF_ST_AIR);
+
+    /* Build a 3x1x3 platform at y = 20, x = 0..2, z = 0..2 with anchor at (1,20,1) and helm at (1,21,1) */
+    for (int32_t x = 0; x <= 2; ++x)
+        for (int32_t z = 0; z <= 2; ++z)
+            set_block_world(x, 20, z, planks);
+    set_block_world(1, 20, 1, anchor);
+    set_block_world(1, 21, 1, helm);
+
+    uint16_t bid = vf_body_detach_from_anchor(1, 20, 1);
+    assert(bid > 0u && g_bodies.used[bid]);
+    assert((g_bodies.flags[bid] & VF_BODY_F_DRYDOCK) != 0u);
+    uint32_t init_blks = g_bodies.block_count[bid];
+    assert(init_blks == 10u);
+
+    /* 1. Raycast directly down onto the deck (local 0,0,0 is anchor at world pos[bid]) */
+    float orig[3] = { g_bodies.pos[bid][0] + 1.5f, g_bodies.pos[bid][1] + 4.0f, g_bodies.pos[bid][2] + 0.5f };
+    float dir[3]  = { 0.0f, -1.0f, 0.0f };
+    uint16_t hbid = 0u;
+    int32_t hx = 0, hy = 0, hz = 0, nx = 0, ny = 0, nz = 0;
+    float ht = 0.0f;
+    int hit = vf_body_raycast_all(orig, dir, 8.0f, &hbid, &hx, &hy, &hz, &nx, &ny, &nz, &ht);
+    assert(hit == 1 && hbid == bid);
+    assert(hx == 1 && hy == 0 && hz == 0);
+    assert(nx == 0 && ny == 1 && nz == 0);
+
+    /* 2. Player standing on DRYDOCK deck does not fall through */
+    g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + 1.5f;
+    g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + 1.15f;
+    g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + 0.5f;
+    g_phys.tiles[0].vx[0] = g_phys.tiles[0].vy[0] = g_phys.tiles[0].vz[0] = 0.0f;
+    g_phys.tiles[0].flags[0] &= ~(VF_BODY_FLAG_FLY | VF_BODY_FLAG_SEATED);
+
+    for (int t = 0; t < 32; ++t) {
+        g_phys.tiles[0].vy[0] -= 28.0f * (1.0f / 64.0f);
+        g_phys.tiles[0].py[0] += g_phys.tiles[0].vy[0] * (1.0f / 64.0f);
+        vf_body_step_all(1.0f / 64.0f);
+    }
+    assert(g_phys.tiles[0].py[0] >= g_bodies.pos[bid][1] + 0.95f);
+    assert((g_phys.tiles[0].flags[0] & VF_PHYS_FLAG_ONGROUND) != 0u);
+
+    /* 3. Place & break block directly on body_id > 0 */
+    g_hit_valid = 1; g_hit_body_id = bid;
+    g_hit_x = 1; g_hit_y = 0; g_hit_z = 0;
+    g_hit_nx = 0; g_hit_ny = 1; g_hit_nz = 0;
+    g_selected = 0;
+    g_inv[0].item_id = VF_ST_STONE;
+    g_inv[0].count = 64u;
+    vf_stone_place();
+    assert(VF_CELL_ID(get_block_body(bid, 1, 1, 0)) == VF_ST_STONE);
+    assert(g_bodies.block_count[bid] == init_blks + 1u);
+
+    /* Break the newly placed block */
+    g_hit_x = 1; g_hit_y = 1; g_hit_z = 0;
+    vf_stone_break();
+    assert(VF_CELL_ID(get_block_body(bid, 1, 1, 0)) == VF_ST_AIR);
+    assert(g_bodies.block_count[bid] == init_blks);
+
+    /* Anchor protection while hull blocks exist */
+    g_hit_x = 0; g_hit_y = 0; g_hit_z = 0;
+    vf_stone_break();
+    assert(VF_CELL_ID(get_block_body(bid, 0, 0, 0)) == anchor);
+
+    /* RMB on anchor toggles drydock OFF -> FREE */
+    assert(vf_app_try_use_rmb() == 1);
+    assert((g_bodies.flags[bid] & VF_BODY_F_DRYDOCK) == 0u);
+
+    /* 4. Free body falls onto world-0 stone floor at y = 10 and stops above it */
+    for (int t = 0; t < 240; ++t) {
+        vf_body_step_all(1.0f / 64.0f);
+    }
+    assert(g_bodies.pos[bid][1] >= 10.5f && g_bodies.pos[bid][1] <= 12.5f);
+
+    /* 5. RMB on helm on body_id > 0 seats player, and pin syncs prev_pos */
+    g_hit_valid = 1; g_hit_body_id = bid;
+    g_hit_x = 0; g_hit_y = 1; g_hit_z = 0;
+    assert(vf_app_try_use_rmb() == 1);
+    assert(g_seated_helm_nid != VF_RS_NONE);
+    vf_stone_step(1.0f / 64.0f, 0.0f, 0.0f, 0, 1, 0, 0, 0.0f, 0.0f, 4);
+    assert((g_phys.tiles[0].flags[0] & VF_BODY_FLAG_SEATED) != 0u);
+    assert(fabsf(g_phys.tiles[0].px[0] - g_phys.tiles[0].prev_px[0]) < 0.25f);
+    /* Release helm */
+    vf_rs_helm_release(&g_rs, g_seated_helm_nid);
+    g_seated_helm_nid = VF_RS_NONE;
+
+    printf("  [PASS] raycast_deck_interact_world_collide\n");
+}
+
+static void test_duplex_coupler_release(void) {
+    /* Body A (middle) has two couplers locked by B (left) and C (right) so A is slave to 2 locks! */
+    uint16_t anchor = find_blk_by_name("subspace_anchor");
+    uint16_t coup   = find_blk_by_name("coupler");
+    assert(anchor != VF_ST_AIR && coup != VF_ST_AIR);
+
+    /* Body A at (20,24,0) with couplers at (-1,0,0) and (+1,0,0) */
+    set_block_world(20, 24, 0, anchor);
+    set_block_world(19, 24, 0, coup);
+    set_block_world(21, 24, 0, coup);
+    uint16_t ba = vf_body_detach_from_anchor(20, 24, 0);
+
+    /* Body B at (17,24,0) with coupler at (+1,0,0) -> world (18,24,0), adjacent to A's (-1,0,0) */
+    set_block_world(17, 24, 0, anchor);
+    set_block_world(18, 24, 0, coup);
+    uint16_t bb = vf_body_detach_from_anchor(17, 24, 0);
+
+    /* Body C at (23,24,0) with coupler at (-1,0,0) -> world (22,24,0), adjacent to A's (+1,0,0) */
+    set_block_world(23, 24, 0, anchor);
+    set_block_world(22, 24, 0, coup);
+    uint16_t bc = vf_body_detach_from_anchor(23, 24, 0);
+    assert(ba > 0u && bb > 0u && bc > 0u);
+
+    vf_body_set_drydock(ba, 0);
+    vf_body_set_drydock(bb, 0);
+    vf_body_set_drydock(bc, 0);
+
+    uint16_t na_l = vf_rs_find(&g_rs, ba, -1, 0, 0);
+    uint16_t na_r = vf_rs_find(&g_rs, ba,  1, 0, 0);
+    uint16_t nb   = vf_rs_find(&g_rs, bb,  1, 0, 0);
+    uint16_t nc   = vf_rs_find(&g_rs, bc, -1, 0, 0);
+    assert(na_l != VF_RS_NONE && na_r != VF_RS_NONE && nb != VF_RS_NONE && nc != VF_RS_NONE);
+
+    if (g_rs.dirty_graph) vf_rs_compile_dirty(&g_rs);
+    /* Orient opposing couplers: nb(+X:2) -> na_l(-X:3) and nc(-X:3) -> na_r(+X:2) */
+    g_rs.facing[na_l] = 3u; g_rs.facing[nb] = 2u;
+    g_rs.facing[na_r] = 2u; g_rs.facing[nc] = 3u;
+    g_rs.visual_power[nb] = 15u; g_rs.visual_power[nc] = 15u;
+    g_rs.visual_power[na_l] = 0u; g_rs.visual_power[na_r] = 0u;
+    vf_subspace_step_couplers();
+    assert((g_bodies.flags[ba] & VF_BODY_F_COUPLED) != 0u);
+
+    /* Release ONLY B-A: A MUST stay COUPLED because C-A lock is still active! */
+    g_rs.visual_power[nb] = 0u;
+    vf_subspace_step_couplers();
+    assert((g_bodies.flags[ba] & VF_BODY_F_COUPLED) != 0u);
+
+    /* Release C-A: now A has 0 active locks and MUST clear VF_BODY_F_COUPLED! */
+    g_rs.visual_power[nc] = 0u;
+    vf_subspace_step_couplers();
+    assert((g_bodies.flags[ba] & VF_BODY_F_COUPLED) == 0u);
+
+    printf("  [PASS] duplex_coupler_release\n");
+}
+
+int main(void) {
+    printf("[subspace_interact_test] starting...\n");
+    init_clean_world();
+    test_bus_opaque_casing();
+    test_raycast_and_deck_collision();
+    test_duplex_coupler_release();
+    vf_cmd_shutdown();
+    printf("[subspace_interact_test] ALL PASS!\n");
+    return 0;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_render__shaders__vk.txt
+================================================================================
+<project name="voxelflow" folder="vf_render__shaders__vk">
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_bloom_down.comp">
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_Src;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D u_Dst;
+
+layout(push_constant) uniform BloomDownPush {
+    vec4 u_Params; /* x=threshold, y=knee, z=is_first_pass, w=0 */
+};
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 soft_threshold(vec3 c, float thresh, float knee) {
+    float br = max(c.r, max(c.g, c.b));
+    float soft = clamp(br - thresh + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / max(4.0 * knee, 1e-4);
+    float contrib = max(soft, br - thresh) / max(br, 1e-4);
+    return c * max(contrib, 0.0);
+}
+
+void main() {
+    ivec2 dst_px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dst_sz = imageSize(u_Dst);
+    if (dst_px.x >= dst_sz.x || dst_px.y >= dst_sz.y) return;
+
+    if (u_Params.z > 0.5) {
+        /* First pass from full-res checkerboard g_light: average only valid (a > 0.5) samples with Karis weights */
+        ivec2 src_sz = textureSize(u_Src, 0);
+        ivec2 base = dst_px * 2;
+        vec3 sum = vec3(0.0);
+        float wsum = 0.0;
+        for (int dy = 0; dy < 2; ++dy) {
+            for (int dx = 0; dx < 2; ++dx) {
+                ivec2 sp = clamp(base + ivec2(dx, dy), ivec2(0), src_sz - ivec2(1));
+                vec4 s = texelFetch(u_Src, sp, 0);
+                if (s.a > 0.5) {
+                    vec3 c = soft_threshold(max(s.rgb, vec3(0.0)), u_Params.x, u_Params.y);
+                    float kw = 1.0 / (1.0 + luma(c));
+                    sum += c * kw;
+                    wsum += kw;
+                }
+            }
+        }
+        vec3 out_c = (wsum > 0.0) ? (sum / wsum) : vec3(0.0);
+        imageStore(u_Dst, dst_px, vec4(out_c, 1.0));
+    } else {
+        /* Subsequent Kawase 5-tap downsample */
+        vec2 uv = (vec2(dst_px) + 0.5) / vec2(dst_sz);
+        vec2 texel = 1.0 / vec2(textureSize(u_Src, 0));
+        vec3 c0 = texture(u_Src, uv).rgb * 0.5;
+        vec3 c1 = texture(u_Src, uv + vec2(-texel.x, -texel.y)).rgb * 0.125;
+        vec3 c2 = texture(u_Src, uv + vec2( texel.x, -texel.y)).rgb * 0.125;
+        vec3 c3 = texture(u_Src, uv + vec2(-texel.x,  texel.y)).rgb * 0.125;
+        vec3 c4 = texture(u_Src, uv + vec2( texel.x,  texel.y)).rgb * 0.125;
+        imageStore(u_Dst, dst_px, vec4(c0 + c1 + c2 + c3 + c4, 1.0));
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_bloom_up.comp">
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_Src;
+layout(set = 0, binding = 1, rgba16f) uniform image2D u_Dst;
+
+layout(push_constant) uniform BloomUpPush {
+    vec4 u_Params; /* x=radius, y=weight, z=0, w=0 */
+};
+
+void main() {
+    ivec2 dst_px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 dst_sz = imageSize(u_Dst);
+    if (dst_px.x >= dst_sz.x || dst_px.y >= dst_sz.y) return;
+
+    vec2 uv = (vec2(dst_px) + 0.5) / vec2(dst_sz);
+    vec2 d = (1.0 / vec2(textureSize(u_Src, 0))) * u_Params.x;
+
+    /* 9-tap tent filter */
+    vec3 s = vec3(0.0);
+    s += texture(u_Src, uv + vec2(-d.x, -d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2( 0.0, -d.y)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2( d.x, -d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2(-d.x,  0.0)).rgb * 2.0;
+    s += texture(u_Src, uv                    ).rgb * 4.0;
+    s += texture(u_Src, uv + vec2( d.x,  0.0)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2(-d.x,  d.y)).rgb * 1.0;
+    s += texture(u_Src, uv + vec2( 0.0,  d.y)).rgb * 2.0;
+    s += texture(u_Src, uv + vec2( d.x,  d.y)).rgb * 1.0;
+    s *= (1.0 / 16.0);
+
+    vec3 cur = imageLoad(u_Dst, dst_px).rgb;
+    imageStore(u_Dst, dst_px, vec4(cur + s * u_Params.y, 1.0));
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_composite.frag">
+#version 460
+
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(set = 1, binding = 0) uniform sampler2D u_GAlbedo;
+layout(set = 1, binding = 1) uniform sampler2D u_GNormal;
+layout(set = 1, binding = 2) uniform sampler2D u_GRelPos;
+layout(set = 1, binding = 3) uniform sampler2D u_LightTex;
+layout(set = 1, binding = 4) uniform sampler2D u_BloomTex;
+layout(std430, set = 1, binding = 5) readonly buffer ExposureBuf {
+    float g_exposure;
+    float g_avg_lum;
+    float g_pad0;
+    float g_pad1;
+};
+
+layout(location = 0) out vec4 FragColor;
+
+const ivec2 OFF[8] = ivec2[8](
+    ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
+    ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1)
+);
+
+/* Blender 4+ AgX Tone Mapping (Troy Sobotka / Benjamin Wrensch approximation) */
+vec3 agx_default_contrast_approx(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+vec3 agx_tonemap_punchy(vec3 val) {
+    const mat3 agx_mat = mat3(
+        0.842479062253094,  0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772,  0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agx_mat_inv = mat3(
+         1.19687900512017,   -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368,  1.15190312990417,   -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433,  1.15107367264116
+    );
+    const float min_ev = -12.47393;
+    const float max_ev =   4.026069;
+
+    val = agx_mat * max(val, vec3(0.0));
+    val = clamp(log2(max(val, vec3(1e-6))), min_ev, max_ev);
+    val = (val - min_ev) / (max_ev - min_ev);
+    val = agx_default_contrast_approx(val);
+    val = agx_mat_inv * val;
+
+    /* Subtle Punchy look (rich contrast + saturation without crushing blacks) */
+    vec3 luma = vec3(dot(val, vec3(0.2126, 0.7152, 0.0722)));
+    val = pow(max(val, vec3(0.0)), vec3(1.12));
+    val = luma + 1.18 * (val - luma);
+    return clamp(val, 0.0, 1.0);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    vec4 gnorm = texelFetch(u_GNormal, px, 0);
+    if (gnorm.w < 0.5) discard;
+
+    vec4 galb = texelFetch(u_GAlbedo, px, 0);
+    vec4 grel = texelFetch(u_GRelPos, px, 0);
+    vec4 lcur = texelFetch(u_LightTex, px, 0);
+
+    vec3 center_alb_lin = pow(max(galb.rgb, vec3(0.0)), vec3(2.2));
+    vec3 hdr_rgb = lcur.rgb;
+
+    if (lcur.a < 0.5) {
+        /* Albedo-demodulated 8-neighbor reconstruction: preserves 100% native pixel-art texture sharpness */
+        vec3 N = normalize(gnorm.xyz * 2.0 - 1.0);
+        ivec2 sz = textureSize(u_LightTex, 0);
+        vec3 sum_irr = vec3(0.0);
+        float sum_w = 0.0;
+        vec3 fallback_hdr = center_alb_lin * u_AmbientFrame.xyz * galb.a;
+        float best_d2 = 1e9;
+
+        for (int i = 0; i < 8; ++i) {
+            ivec2 np = clamp(px + OFF[i], ivec2(0), sz - ivec2(1));
+            vec4 nl = texelFetch(u_LightTex, np, 0);
+            if (nl.a < 0.5) continue;
+            vec4 nn = texelFetch(u_GNormal, np, 0);
+            if (nn.w < 0.5) continue;
+            vec3 N2 = normalize(nn.xyz * 2.0 - 1.0);
+            vec3 dp = texelFetch(u_GRelPos, np, 0).xyz - grel.xyz;
+            float d2 = dot(dp, dp);
+            vec3 nalb = max(pow(max(texelFetch(u_GAlbedo, np, 0).rgb, vec3(0.0)), vec3(2.2)), vec3(0.025));
+            vec3 n_irr = nl.rgb / nalb;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                fallback_hdr = n_irr * center_alb_lin;
+            }
+            if (dot(N, N2) > 0.90 && d2 < 2.25) {
+                float w = (i < 4) ? 1.0 : 0.707;
+                sum_irr += n_irr * w;
+                sum_w += w;
+            }
+        }
+        hdr_rgb = (sum_w > 0.0) ? ((sum_irr / sum_w) * center_alb_lin) : fallback_hdr;
+    }
+
+    /* Sample half-res Bloom + apply GPU Auto-Exposure */
+    vec2 screen_uv = gl_FragCoord.xy / vec2(textureSize(u_LightTex, 0));
+    vec3 bloom = texture(u_BloomTex, screen_uv).rgb;
+    float exp_val = (g_exposure > 0.01 && g_exposure < 10.0) ? g_exposure : 1.0;
+
+    vec3 hdr_total = (hdr_rgb + bloom * 0.075) * exp_val;
+    /* agx_tonemap_punchy() already outputs display-encoded sRGB for our UNORM swapchain */
+    vec3 mapped_srgb = agx_tonemap_punchy(hdr_total);
+
+    float cam_dist = length(grel.xyz);
+    float fog_end = u_FogColorEnd.w;
+    float fog_f = clamp((cam_dist - fog_end * 0.55) / max(fog_end * 0.45, 1.0), 0.0, 1.0);
+    FragColor = vec4(mix(mapped_srgb, u_FogColorEnd.rgb, fog_f), 1.0);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_composite.vert">
+#version 460
+
+const vec2 FS_TRI[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+);
+
+void main() {
+    gl_Position = vec4(FS_TRI[gl_VertexIndex], 0.0, 1.0);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_dyn.vert">
+#version 460
+
+struct DynInstance {
+    vec3 pos;
+    float deform;
+    vec3 size;
+    float rot_y;
+    vec2 bend;
+    uint tex_layer;
+    uint segs;
+};
+
+layout(std430, set = 0, binding = 3) readonly buffer DynInstances {
+    DynInstance g_dyn[];
+};
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+/* SSOT per-layer texture metadata (bits 0..2 = light_profile) */
+layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
+    uint g_tex_meta[];
+};
+struct BodyXform {
+    vec4 pos_scale;
+    vec4 quat;
+};
+layout(std430, set = 0, binding = 14) readonly buffer BodyBuf {
+    BodyXform g_bodies[];
+};
+
+vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+layout(location = 0) out vec2 v_UV;
+layout(location = 1) flat out uint v_TexLayer;
+layout(location = 2) out float v_AO;
+layout(location = 3) out vec3 v_WorldPos;
+layout(location = 4) out vec3 v_Normal;
+layout(location = 5) flat out vec2 v_Mat;
+
+const vec3 QUAD_OFFSETS[6][6] = vec3[6][6](
+    vec3[6](vec3(0,0,1), vec3(1,0,1), vec3(1,1,1), vec3(0,0,1), vec3(1,1,1), vec3(0,1,1)),
+    vec3[6](vec3(1,0,0), vec3(0,0,0), vec3(0,1,0), vec3(1,0,0), vec3(0,1,0), vec3(1,1,0)),
+    vec3[6](vec3(1,0,1), vec3(1,0,0), vec3(1,1,0), vec3(1,0,1), vec3(1,1,0), vec3(1,1,1)),
+    vec3[6](vec3(0,0,0), vec3(0,0,1), vec3(0,1,1), vec3(0,0,0), vec3(0,1,1), vec3(0,1,0)),
+    vec3[6](vec3(0,1,1), vec3(1,1,1), vec3(1,1,0), vec3(0,1,1), vec3(1,1,0), vec3(0,1,0)),
+    vec3[6](vec3(0,0,0), vec3(1,0,0), vec3(1,0,1), vec3(0,0,0), vec3(1,0,1), vec3(0,0,1))
+);
+const vec3 FACE_NORMALS[6] = vec3[6](
+    vec3(0,0,1), vec3(0,0,-1), vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0), vec3(0,-1,0)
+);
+const vec2 QUAD_UVS[6] = vec2[6](
+    vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
+);
+
+void main() {
+    DynInstance inst = g_dyn[gl_InstanceIndex];
+    bool is_hinge = ((inst.segs & 0x80000000u) != 0u);
+    uint bid = (inst.segs >> 24u) & 63u;
+    uint segs = is_hinge ? 1u : max(inst.segs & 0xFFu, 1u);
+    uint seg  = uint(gl_VertexIndex) / 36u;
+    uint rem  = uint(gl_VertexIndex) % 36u;
+    uint nrm  = rem / 6u;
+    uint corner = rem % 6u;
+    if (seg >= segs) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+    float t0 = float(seg) / float(segs);
+    float t1 = float(seg + 1u) / float(segs);
+    vec3 local = QUAD_OFFSETS[nrm][corner];
+    vec3 world_pos;
+    vec3 rn = FACE_NORMALS[nrm];
+    if (is_hinge) {
+        /* Articulated hinged bone: pivot at local (x=0, y=0, z=0), pitch=bend.x, child_y=bend.y, child_z=deform */
+        vec3 bp = vec3((local.x - 0.5) * inst.size.x,
+                       local.y * inst.size.y + inst.bend.y,
+                       local.z * inst.size.z + inst.deform);
+        float cp = cos(inst.bend.x), sp = sin(inst.bend.x);
+        vec3 pp = vec3(bp.x, bp.y * cp - bp.z * sp, bp.y * sp + bp.z * cp);
+        vec3 pn = vec3(rn.x, rn.y * cp - rn.z * sp, rn.y * sp + rn.z * cp);
+        float cy = cos(inst.rot_y), sy_r = sin(inst.rot_y);
+        vec3 rp = vec3(pp.x * cy - pp.z * sy_r, pp.y, pp.x * sy_r + pp.z * cy);
+        world_pos = inst.pos + rp;
+        v_Normal  = vec3(pn.x * cy - pn.z * sy_r, pn.y, pn.x * sy_r + pn.z * cy);
+    } else {
+        float t = mix(t0, t1, local.y);
+        float sy = clamp(1.0 + inst.deform, 0.5, 1.5);
+        float sxz = inversesqrt(sy);
+        vec3 p = vec3((local.x - 0.5) * inst.size.x * sxz, t * inst.size.y * sy, (local.z - 0.5) * inst.size.z * sxz);
+        float c = cos(inst.rot_y), s = sin(inst.rot_y);
+        vec3 rp = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+        rp.x += inst.bend.x * (t * t);
+        rp.z += inst.bend.y * (t * t);
+        world_pos = inst.pos + rp;
+        v_Normal  = vec3(rn.x * c - rn.z * s, rn.y, rn.x * s + rn.z * c);
+    }
+    if (bid > 0u) {
+        BodyXform bx = g_bodies[bid];
+        world_pos = bx.pos_scale.xyz + qrot(bx.quat, world_pos * bx.pos_scale.w);
+        v_Normal  = qrot(bx.quat, v_Normal);
+    }
+    v_WorldPos = world_pos;
+    v_TexLayer = inst.tex_layer;
+    if ((inst.segs & 0x10000u) != 0u) {
+        float atten = mix(1.0, 0.35, float((inst.segs >> 8u) & 15u) / 15.0);
+        v_AO = -atten;
+    } else {
+        v_AO = 1.0;
+    }
+    v_Mat = vec2(0.75, float(g_tex_meta[inst.tex_layer & 2047u] & 7u));
+    vec2 uv = QUAD_UVS[corner];
+    if (nrm < 4u) uv.y = mix(1.0 - t0, 1.0 - t1, local.y);
+    v_UV = uv;
+    vec4 clip = u_ViewProj * vec4(world_pos - u_CamPos.xyz, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_exposure.comp">
+#version 460
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_LightTex;
+layout(std430, set = 0, binding = 1) buffer ExposureBuf {
+    float g_exposure;
+    float g_avg_lum;
+    float g_pad0;
+    float g_pad1;
+};
+
+layout(push_constant) uniform ExpPush {
+    vec4 u_SkyAdapt; /* xyz = linear sky fallback rgb, w = adapt factor (0.04) */
+};
+
+shared float s_log[256];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    ivec2 sz = textureSize(u_LightTex, 0);
+    ivec2 cell = ivec2(gl_LocalInvocationID.xy);
+    ivec2 px = clamp((cell * sz + sz / 2) / 16, ivec2(0), sz - ivec2(1));
+
+    vec4 s = texelFetch(u_LightTex, px, 0);
+    if (s.a < 0.5) {
+        ivec2 px2 = clamp(px + ivec2(1, 0), ivec2(0), sz - ivec2(1));
+        s = texelFetch(u_LightTex, px2, 0);
+    }
+    vec3 rgb = (s.a > 0.5) ? max(s.rgb, vec3(0.0)) : max(u_SkyAdapt.xyz, vec3(0.01));
+    float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    s_log[tid] = log2(clamp(lum, 0.01, 32.0));
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_log[tid] += s_log[tid + stride];
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        float avg_lum = exp2(s_log[0] / 256.0);
+        /* Eye adapts down for bright glare, never amplifies dark night into fake daylight */
+        float target_exp = clamp(0.24 / max(avg_lum, 0.04), 0.42, 1.00);
+        float cur = (g_exposure > 0.01 && g_exposure < 10.0) ? g_exposure : 1.0;
+        g_exposure = mix(cur, target_exp, clamp(u_SkyAdapt.w, 0.01, 0.25));
+        g_avg_lum  = avg_lum;
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_flora.frag">
+#version 460
+
+layout(set = 0, binding = 6) uniform sampler2DArray u_TexArray;
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(location = 0) in vec2 v_UV;
+layout(location = 1) flat in uint v_TexLayer;
+layout(location = 2) in float v_AO;
+layout(location = 3) in vec3 v_WorldPos;
+layout(location = 4) in vec3 v_Normal;
+layout(location = 5) in vec3 v_Tint;
+layout(location = 6) in float v_Dist;
+layout(location = 7) in vec2 v_BladeEdge;
+
+layout(location = 0) out vec4 o_Albedo;
+layout(location = 1) out vec4 o_Normal;
+layout(location = 2) out vec4 o_RelPos;
+
+void main() {
+    vec4 albedo = texture(u_TexArray, vec3(v_UV, float(v_TexLayer)));
+    float alpha = albedo.a;
+
+    /* Soft edge taper on Sub-UV grass slices prevents boxy mid-blade scissor cuts */
+    if (v_BladeEdge.y > 0.5) {
+        float edge_fade = smoothstep(0.0, 0.14, v_BladeEdge.x) * smoothstep(1.0, 0.86, v_BladeEdge.x);
+        alpha *= edge_fade;
+    }
+
+    /* Distance-compensated alpha threshold stops mipmaps from thinning out distant fields */
+    float cutoff = mix(0.45, 0.22, clamp(v_Dist / 42.0, 0.0, 1.0));
+    if (alpha < cutoff) discard;
+
+    vec3 N = normalize(v_Normal);
+    float prof = (v_TexLayer == 1215u) ? 3.0 : 2.0; /* firefly_bush glows softly, grass/flowers get soft wrap */
+    float packed_mat = prof * 2.0 + 0.84;
+    o_Albedo = vec4(albedo.rgb * v_Tint, v_AO);
+    o_Normal = vec4(N * 0.5 + 0.5, 1.0);
+    o_RelPos = vec4(v_WorldPos - u_CamPos.xyz, packed_mat);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_flora.vert">
+#version 460
+
+/* 8-byte DOD Flora Block Instance (10,000 grass blocks = 80 KB VRAM) */
+struct FloraInst {
+    uint lo; /* lx(4) | ly(4) | lz(4) | kind(4) | tex_layer(14) | tint_id(2) */
+    uint hi; /* sec_idx(16) | stage_meta(8) | flags(8) */
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer SectionOrigins {
+    ivec4 g_origins[];
+};
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+layout(std430, set = 0, binding = 10) readonly buffer FloraInstances {
+    FloraInst g_flora[];
+};
+layout(std430, set = 0, binding = 11) readonly buffer FloraField {
+    vec4 u_wind_time;    /* wind_x, wind_z, time_sec, gust_amp */
+    vec4 u_benders[16];  /* xyz = world pos of feet/body, w = radius (0 = unused) */
+};
+layout(set = 0, binding = 12) uniform sampler2D u_FootprintTex;
+
+layout(location = 0) out vec2 v_UV;
+layout(location = 1) flat out uint v_TexLayer;
+layout(location = 2) out float v_AO;
+layout(location = 3) out vec3 v_WorldPos;
+layout(location = 4) out vec3 v_Normal;
+layout(location = 5) out vec3 v_Tint;
+layout(location = 6) out float v_Dist;
+layout(location = 7) out vec2 v_BladeEdge; /* x = local u in [0..1], y = 1.0 if Sub-UV sliced blade */
+
+/* 2-segment quad template (12 verts per blade: 2 segments x 6 verts) */
+const vec2 SEG_VERTS[6] = vec2[6](
+    vec2(-0.5, 0.0), vec2(0.5, 0.0), vec2(0.5, 1.0),
+    vec2(-0.5, 0.0), vec2(0.5, 1.0), vec2(-0.5, 1.0)
+);
+
+/* 5 overlapping Sub-UV windows for grass blades (avoids harsh mid-blade vertical cuts) */
+const vec2 GRASS_U_RANGE[5] = vec2[5](
+    vec2(0.00, 0.44),
+    vec2(0.18, 0.62),
+    vec2(0.38, 0.82),
+    vec2(0.56, 1.00),
+    vec2(0.10, 0.54)
+);
+
+uint hash_u32(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+float hash_f(uint x) {
+    return float(hash_u32(x) & 0xFFFFu) / 65535.0;
+}
+
+vec3 get_biome_tint(uint tint_id, float shade_var, float t_height) {
+    if (tint_id == 0u) return vec3(1.0);
+    /* Lush plains biome green (#79C05A) with subtle root-to-tip warmth & per-blade variation */
+    vec3 base = (tint_id == 1u) ? vec3(0.475, 0.753, 0.353)
+              : ((tint_id == 2u) ? vec3(0.380, 0.660, 0.300)
+                                 : vec3(0.540, 0.780, 0.420));
+    vec3 tip_boost = mix(vec3(0.76, 0.80, 0.74), vec3(1.12, 1.10, 0.96), t_height);
+    return base * tip_boost * (0.90 + 0.22 * shade_var);
+}
+
+void main() {
+    FloraInst inst = g_flora[gl_InstanceIndex];
+    uint lx        = inst.lo & 15u;
+    uint ly        = (inst.lo >> 4u) & 15u;
+    uint lz        = (inst.lo >> 8u) & 15u;
+    uint kind      = (inst.lo >> 12u) & 15u;
+    uint tex_layer = (inst.lo >> 16u) & 0x3FFFu;
+    uint tint_id   = (inst.lo >> 30u) & 3u;
+
+    uint sec_idx    = inst.hi & 0xFFFFu;
+    uint stage_meta = (inst.hi >> 16u) & 0xFFu;
+
+    ivec3 orig = g_origins[sec_idx].xyz;
+    vec3 blk_pos = vec3(orig) + vec3(float(lx), float(ly), float(lz));
+
+    /* 5 blades max * 2 segments * 6 verts = 60 verts per instance */
+    uint blade  = uint(gl_VertexIndex) / 12u;
+    uint b_rem  = uint(gl_VertexIndex) % 12u;
+    uint seg    = b_rem / 6u;
+    uint corner = b_rem % 6u;
+
+    vec3 to_cam = (blk_pos + vec3(0.5, 0.5, 0.5)) - u_CamPos.xyz;
+    float dist  = length(to_cam);
+
+    /* Distance cull (>58 blocks) -> degenerate triangle rejected before clipper */
+    if (dist > 58.0) {
+        gl_Position = vec4(0.0);
+        return;
+    }
+
+    uint seed = hash_u32(uint(orig.x + int(lx)) * 73856093u ^
+                         uint(orig.y + int(ly)) * 19349663u ^
+                         uint(orig.z + int(lz)) * 83492791u ^
+                         (blade * 2654435761u));
+
+    /* Smooth LOD on grass: shrink extra blades 2..4 over 20..26 blocks, widen 0..1 to keep silhouette */
+    float lod_extra = 1.0 - smoothstep(20.0, 26.0, dist);
+    float far_fade  = 1.0 - smoothstep(50.0, 58.0, dist);
+
+    vec3 root = blk_pos + vec3(0.5, 0.0, 0.5);
+    float width = 0.88;
+    float height = 0.92;
+    float yaw = 0.0;
+    vec2 u_rng = vec2(0.0, 1.0);
+    float is_sub_uv = 0.0;
+    float is_hanging = 0.0;
+    float bend_scale = 1.0;
+
+    if (kind == 0u) {
+        /* VF_FLORA_GRASS: 5 Sub-UV sliced blades */
+        if (blade >= 2u && lod_extra < 0.01) {
+            gl_Position = vec4(0.0);
+            return;
+        }
+        float ox = (hash_f(seed + 1u) - 0.5) * 0.56;
+        float oz = (hash_f(seed + 2u) - 0.5) * 0.56;
+        root = blk_pos + vec3(0.5 + ox, 0.0, 0.5 + oz);
+        yaw = hash_f(seed + 3u) * 3.14159265;
+        u_rng = GRASS_U_RANGE[blade];
+        is_sub_uv = 1.0;
+        float h_base = (stage_meta == 1u) ? 1.05 : 0.85; /* tall grass upper/lower slightly fuller */
+        height = h_base * (0.78 + 0.36 * hash_f(seed + 4u)) * far_fade;
+        width  = 0.44 * (0.85 + 0.30 * hash_f(seed + 5u));
+        if (blade >= 2u) {
+            height *= lod_extra;
+            width  *= lod_extra;
+        } else {
+            width *= mix(1.32, 1.0, lod_extra);
+        }
+        bend_scale = 1.15;
+    } else if (kind == 1u) {
+        /* VF_FLORA_CROSS: flowers, saplings, mushrooms, sugar cane, firefly bush, bamboo */
+        if (blade >= 2u) { gl_Position = vec4(0.0); return; }
+        float ox = (hash_f(seed - blade * 2654435761u + 7u) - 0.5) * 0.24;
+        float oz = (hash_f(seed - blade * 2654435761u + 8u) - 0.5) * 0.24;
+        root = blk_pos + vec3(0.5 + ox, 0.0, 0.5 + oz);
+        yaw = (blade == 0u) ? 0.78539816 : -0.78539816;
+        width  = (stage_meta == 2u) ? 0.50 : 0.90; /* narrow for bamboo/mushrooms if flagged */
+        height = 0.96 * far_fade;
+        bend_scale = (stage_meta == 3u) ? 0.45 : 0.85; /* stiffer stems for saplings/cane */
+    } else if (kind == 2u) {
+        /* VF_FLORA_CROP: 4-plane Minecraft '#' grid */
+        if (blade >= 4u) { gl_Position = vec4(0.0); return; }
+        if (blade == 0u)      { root = blk_pos + vec3(0.25, -0.0625, 0.5); yaw = 1.57079633; }
+        else if (blade == 1u) { root = blk_pos + vec3(0.75, -0.0625, 0.5); yaw = 1.57079633; }
+        else if (blade == 2u) { root = blk_pos + vec3(0.5, -0.0625, 0.25); yaw = 0.0; }
+        else                  { root = blk_pos + vec3(0.5, -0.0625, 0.75); yaw = 0.0; }
+        width = 0.98;
+        height = 0.96 * far_fade;
+        bend_scale = 0.70;
+    } else if (kind == 3u) {
+        /* VF_FLORA_VINE: up to 4 wall-clinging planes (stage_meta bits 0..3 = S/N/E/W) */
+        if (blade >= 4u || ((stage_meta & (1u << blade)) == 0u)) {
+            gl_Position = vec4(0.0);
+            return;
+        }
+        if (blade == 0u)      { root = blk_pos + vec3(0.5, 0.0, 0.94); yaw = 0.0; }
+        else if (blade == 1u) { root = blk_pos + vec3(0.5, 0.0, 0.06); yaw = 3.14159265; }
+        else if (blade == 2u) { root = blk_pos + vec3(0.94, 0.0, 0.5); yaw = 1.57079633; }
+        else                  { root = blk_pos + vec3(0.06, 0.0, 0.5); yaw = -1.57079633; }
+        width = 1.0;
+        height = 1.0 * far_fade;
+        bend_scale = 0.25;
+    } else {
+        /* VF_FLORA_HANGING (kind == 4u): pale hanging moss anchored at ceiling */
+        if (blade >= 2u) { gl_Position = vec4(0.0); return; }
+        root = blk_pos + vec3(0.5, 1.0, 0.5);
+        yaw = (blade == 0u) ? 0.78539816 : -0.78539816;
+        width = 0.92;
+        height = 0.98 * far_fade;
+        is_hanging = 1.0;
+        bend_scale = 0.65;
+    }
+
+    vec2 sv = SEG_VERTS[corner];
+    float t0 = float(seg) * 0.5;
+    float t1 = t0 + 0.5;
+    float t_v = mix(t0, t1, sv.y); /* 0 at bottom, 1 at top of quad */
+    float flex = (is_hanging > 0.5) ? (1.0 - t_v) : t_v;
+    float flex2 = flex * flex;
+
+    /* 1. Wind wave + slow gusts */
+    float time = u_wind_time.z;
+    vec2 wdir = u_wind_time.xy;
+    float phase = dot(root.xz, wdir) * 0.38 + time * 2.35 + hash_f(seed + 9u) * 1.4;
+    float gust  = 0.65 + 0.45 * sin(dot(root.xz, vec2(0.11, -0.09)) + time * 0.75);
+    vec2 wind_disp = wdir * (sin(phase) * 0.11 + 0.04 * cos(phase * 1.9)) * gust * bend_scale;
+
+    /* 2. Toroidal 64x64 RGBA16F footprint trail (B = footY, prevents bleeding across floors/caves) */
+    vec2 fp_uv = fract(root.xz / 16.0);
+    vec4 fp = textureLod(u_FootprintTex, fp_uv, 0.0);
+    vec2 trail_disp = vec2(0.0);
+    if (fp.a > 0.01 && abs(root.y - fp.b) < 1.5 && is_hanging < 0.5) {
+        trail_disp = fp.rg * 0.68 * bend_scale;
+    }
+
+    /* 3. Instant radial bend from player feet + active dynamic bodies (g_benders[16]) */
+    vec2 inst_disp = vec2(0.0);
+    if (is_hanging < 0.5) {
+        for (uint b = 0u; b < 16u; ++b) {
+            vec4 bnd = u_benders[b];
+            if (bnd.w <= 0.01) break;
+            float dy = root.y - bnd.y;
+            if (dy > -0.6 && dy < 1.5) {
+                vec2 d = root.xz - bnd.xz;
+                float d2 = dot(d, d);
+                float r = bnd.w;
+                if (d2 < r * r) {
+                    float dlen = sqrt(max(d2, 1e-5));
+                    float push = smoothstep(r, 0.12, dlen);
+                    vec2 dir = (dlen > 0.01) ? (d / dlen) : vec2(cos(yaw), sin(yaw));
+                    inst_disp += dir * push * 0.78 * bend_scale;
+                }
+            }
+        }
+    }
+
+    vec2 total_xz = wind_disp + trail_disp + inst_disp;
+    float bend_len = length(total_xz);
+    float max_bend = 0.85 * height;
+    if (bend_len > max_bend && bend_len > 1e-4) {
+        total_xz *= (max_bend / bend_len);
+        bend_len = max_bend;
+    }
+
+    /* Arc-length preservation: bending sideways pulls tip downward cleanly */
+    float y_drop = (is_hanging > 0.5) ? 0.0 : (height - sqrt(max(height * height - bend_len * bend_len * 0.72, 0.04)));
+
+    float cy = cos(yaw), sy = sin(yaw);
+    vec3 right = vec3(cy, 0.0, sy);
+    vec3 face_n = vec3(-sy, 0.0, cy);
+
+    float local_y = (is_hanging > 0.5) ? (-height * (1.0 - t_v)) : (height * t_v - y_drop * flex2);
+    vec3 world_pos = root + right * (sv.x * width) + vec3(total_xz.x * flex2, local_y, total_xz.y * flex2);
+
+    v_WorldPos  = world_pos;
+    v_TexLayer  = tex_layer;
+    v_AO        = mix(0.62, 1.0, flex); /* soft root contact AO */
+    /* Upward-biased normal prevents harsh dark edges under low side sun */
+    v_Normal    = normalize(mix(vec3(0.0, 1.0, 0.0), face_n, 0.35));
+    v_Tint      = get_biome_tint(tint_id, hash_f(seed + 11u), flex);
+    v_Dist      = dist;
+
+    float u_local = sv.x + 0.5;
+    v_UV = vec2(mix(u_rng.x, u_rng.y, u_local), 1.0 - t_v);
+    v_BladeEdge = vec2(u_local, is_sub_uv);
+
+    vec4 clip = u_ViewProj * vec4(world_pos - u_CamPos.xyz, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_light.comp">
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct GpuLight {
+    vec3 pos;
+    float radius;
+    vec3 color;
+    uint type;
+    vec3 dir;
+    float cos_outer;
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer OccGrid  { uint g_occ[]; };
+layout(std430, set = 0, binding = 4) readonly buffer MacroOcc { uint g_macro[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Lights   { GpuLight g_lights[]; };
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(set = 1, binding = 0) uniform sampler2D u_GAlbedo;
+layout(set = 1, binding = 1) uniform sampler2D u_GNormal;
+layout(set = 1, binding = 2) uniform sampler2D u_GRelPos;
+layout(set = 1, binding = 3, rgba16f) writeonly uniform image2D u_LightOut;
+
+const float PI = 3.14159265359;
+
+bool occ_macro_solid(ivec3 sec) {
+    if (any(lessThan(sec, ivec3(0))) || any(greaterThanEqual(sec, ivec3(16, 8, 16)))) return false;
+    uint bit_idx = uint((sec.y * 16 + sec.z) * 16 + sec.x);
+    return ((g_macro[bit_idx >> 5u] >> (bit_idx & 31u)) & 1u) != 0u;
+}
+
+bool occ_voxel_solid(ivec3 p) {
+    if (any(lessThan(p, ivec3(0))) || any(greaterThanEqual(p, ivec3(256, 128, 256)))) return false;
+    uint bit_idx = uint((p.y * 256 + p.z) * 256 + p.x);
+    return ((g_occ[bit_idx >> 5u] >> (bit_idx & 31u)) & 1u) != 0u;
+}
+
+float trace_voxel_shadow(vec3 ro, vec3 rd, float max_dist) {
+    vec3 pos = ro - vec3(u_OccOriginCount.xyz);
+    vec3 safe_rd = mix(rd, vec3(1e-6), lessThan(abs(rd), vec3(1e-6)));
+    vec3 t_delta = abs(1.0 / safe_rd);
+    ivec3 step_dir = ivec3(greaterThanEqual(safe_rd, vec3(0.0))) * 2 - 1;
+    ivec3 ip = ivec3(floor(pos));
+    vec3 t_max = (vec3(ip) + vec3(greaterThanEqual(safe_rd, vec3(0.0))) - pos) / safe_rd;
+    float t_cur = 0.0;
+    for (int i = 0; i < 256; ++i) {
+        if (any(lessThan(ip, ivec3(0))) || any(greaterThanEqual(ip, ivec3(256, 128, 256)))) return 1.0;
+        ivec3 sec = ip >> 4;
+        if (!occ_macro_solid(sec)) {
+            vec3 cur = pos + safe_rd * t_cur;
+            vec3 mb_min = vec3(sec << 4);
+            vec3 mb_tb = mix(mb_min, mb_min + vec3(16.0), greaterThanEqual(safe_rd, vec3(0.0)));
+            vec3 mb_dt = (mb_tb - cur) / safe_rd;
+            t_cur += max(min(mb_dt.x, min(mb_dt.y, mb_dt.z)), 0.0) + 1e-3;
+            if (t_cur >= max_dist) return 1.0;
+            ip = ivec3(floor(pos + safe_rd * t_cur));
+            t_max = (vec3(ip) + vec3(greaterThanEqual(safe_rd, vec3(0.0))) - pos) / safe_rd;
+        } else {
+            if (occ_voxel_solid(ip)) return 0.0;
+            if (t_max.x < t_max.y) {
+                if (t_max.x < t_max.z) { t_cur = t_max.x; t_max.x += t_delta.x; ip.x += step_dir.x; }
+                else                   { t_cur = t_max.z; t_max.z += t_delta.z; ip.z += step_dir.z; }
+            } else {
+                if (t_max.y < t_max.z) { t_cur = t_max.y; t_max.y += t_delta.y; ip.y += step_dir.y; }
+                else                   { t_cur = t_max.z; t_max.z += t_delta.z; ip.z += step_dir.z; }
+            }
+            if (t_cur >= max_dist) return 1.0;
+        }
+    }
+    return 1.0;
+}
+
+/* Cook-Torrance GGX PBR BRDF (energy-conserving diffuse + specular) */
+vec3 eval_pbr(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, float metallic, vec3 radiance) {
+    float ndotl = max(dot(N, L), 0.0);
+    if (ndotl <= 0.0) return vec3(0.0);
+
+    float ndotv = max(dot(N, V), 0.001);
+    vec3 H = normalize(V + L);
+    float ndoth = max(dot(N, H), 0.0);
+    float vdoth = max(dot(V, H), 0.0);
+
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F  = F0 + (1.0 - F0) * pow(clamp(1.0 - vdoth, 0.0, 1.0), 5.0);
+
+    float a  = roughness * roughness;
+    float a2 = a * a;
+    float d_den = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    float D = a2 / max(PI * d_den * d_den, 1e-5);
+
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    float gv = ndotv / (ndotv * (1.0 - k) + k);
+    float gl = ndotl / (ndotl * (1.0 - k) + k);
+    float G = gv * gl;
+
+    vec3 spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.001);
+    /* Clamp extreme firefly spikes on grazing angles */
+    spec = min(spec, vec3(12.0));
+
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 diff = kD * albedo;
+    return (diff + spec) * radiance * ndotl;
+}
+
+shared int  s_min_x, s_min_y, s_min_z;
+shared int  s_max_x, s_max_y, s_max_z;
+shared uint s_tile_cnt;
+shared uint s_tile_idx[128];
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(u_LightOut);
+    bool in_bounds = (px.x < sz.x && px.y < sz.y);
+    vec4 gnorm = in_bounds ? texelFetch(u_GNormal, px, 0) : vec4(0.0);
+    bool valid_geom = (in_bounds && gnorm.w >= 0.5);
+    vec4 grel = valid_geom ? texelFetch(u_GRelPos, px, 0) : vec4(0.0);
+    uint frame_idx = floatBitsToUint(u_AmbientFrame.w);
+    bool do_shade = false;
+    vec3 world_pos = vec3(0.0);
+    if (valid_geom) {
+        float dist = length(grel.xyz);
+        bool active_px = (dist < 48.0)
+            ? true
+            : (((px.x & 1) == 0) && ((px.y & 1) == 0));
+        if (active_px) {
+            do_shade = true;
+            world_pos = grel.xyz + u_CamPos.xyz;
+        }
+    }
+    uint lid = gl_LocalInvocationIndex;
+    if (lid == 0u) {
+        s_min_x = 2147483647;  s_min_y = 2147483647;  s_min_z = 2147483647;
+        s_max_x = -2147483648; s_max_y = -2147483648; s_max_z = -2147483648;
+        s_tile_cnt = 0u;
+    }
+    barrier();
+    if (do_shade) {
+        ivec3 q = ivec3(floor(world_pos * 16.0));
+        atomicMin(s_min_x, q.x); atomicMin(s_min_y, q.y); atomicMin(s_min_z, q.z);
+        atomicMax(s_max_x, q.x); atomicMax(s_max_y, q.y); atomicMax(s_max_z, q.z);
+    }
+    barrier();
+    uint light_cnt = uint(u_OccOriginCount.w);
+    uint cnt = min(light_cnt, 4096u);
+    if (s_min_x <= s_max_x) {
+        vec3 bmin = vec3(float(s_min_x), float(s_min_y), float(s_min_z)) * 0.0625;
+        vec3 bmax = vec3(float(s_max_x), float(s_max_y), float(s_max_z)) * 0.0625 + vec3(0.0625);
+        for (uint i = lid; i < cnt; i += 64u) {
+            GpuLight L = g_lights[i];
+            bool hit = (L.type == 0u);
+            if (!hit) {
+                vec3 cl = clamp(L.pos, bmin, bmax);
+                vec3 dv = L.pos - cl;
+                hit = (dot(dv, dv) < L.radius * L.radius);
+            }
+            if (hit) {
+                uint sl = atomicAdd(s_tile_cnt, 1u);
+                if (sl < 128u) s_tile_idx[sl] = i;
+            }
+        }
+    }
+    barrier();
+    if (!in_bounds) return;
+    if (!do_shade) {
+        imageStore(u_LightOut, px, vec4(0.0));
+        return;
+    }
+    vec3 N = normalize(gnorm.xyz * 2.0 - 1.0);
+    vec3 V = normalize(-grel.xyz);
+    vec4 galb = texelFetch(u_GAlbedo, px, 0);
+    vec3 albedo = pow(max(galb.rgb, vec3(0.0)), vec3(2.2));
+    float ao = galb.a;
+
+    float mat_code  = grel.w;
+    int   profile   = int(floor(mat_code * 0.5 + 0.02));
+    float metallic  = (profile == 1) ? 1.0 : 0.0;
+    float roughness = clamp(mat_code - float(profile) * 2.0, 0.08, 0.98);
+    bool  soft_wrap = (profile == 2);
+
+    vec3 sky_amb = u_AmbientFrame.xyz;
+    vec3 gnd_amb = sky_amb * vec3(0.45, 0.42, 0.38);
+    vec3 hemi_amb = mix(gnd_amb, sky_amb, N.y * 0.5 + 0.5);
+    if (soft_wrap) {
+        /* 6/20 LIGHT local block profile: gentle ambient lift prevents dark chests/foliage in shadow */
+        hemi_amb = hemi_amb * 1.32 + vec3(0.045, 0.042, 0.038);
+    }
+
+    /* Ambient diffuse + subtle sky/ground IBL specular reflection for metals & glossy surfaces */
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float fresnel_env = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 5.0);
+    vec3 env_spec = mix(F0, vec3(1.0), fresnel_env * (1.0 - roughness)) * (1.0 - roughness) * hemi_amb * 0.85;
+    vec3 total_hdr = (albedo * (1.0 - metallic) * hemi_amb + env_spec) * ao;
+    if (profile == 3) {
+        total_hdr += albedo * 1.90; /* Soft emissive: redstone torch, candles, firefly bush, lit furnace */
+    } else if (profile >= 4) {
+        total_hdr += albedo * 3.15; /* Bright emissive: torches, lanterns, campfires, glowstone, sea lantern, lava */
+    }
+
+    vec3 ro = world_pos + N * 0.04;
+    uint tcnt = min(s_tile_cnt, 128u);
+    uint pt_shadows = 0u;
+    for (uint ti = 0u; ti < tcnt; ++ti) {
+        GpuLight L = g_lights[s_tile_idx[ti]];
+        if (L.type == 0u) {
+            vec3 ld = normalize(L.pos);
+            float raw_nl = dot(N, ld);
+            float ndotl = soft_wrap ? max((raw_nl + 0.35) / 1.35, 0.0) : max(raw_nl, 0.0);
+            if (ndotl > 0.0) {
+                float vis = trace_voxel_shadow(ro, ld, 128.0);
+                if (vis > 0.0) {
+                    if (raw_nl > 0.0) total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color) * vis;
+                    else if (soft_wrap) total_hdr += albedo * L.color * (ndotl * 0.55 * vis);
+                }
+            }
+        } else {
+            vec3 to_l = L.pos - world_pos;
+            float d2 = dot(to_l, to_l);
+            if (d2 < L.radius * L.radius) {
+                float d = sqrt(d2);
+                vec3 ld = to_l / max(d, 1e-4);
+                float raw_nl = dot(N, ld);
+                float ndotl = soft_wrap ? max((raw_nl + 0.35) / 1.35, 0.0) : max(raw_nl, 0.0);
+                if (ndotl > 0.0) {
+                    float att = clamp(1.0 - d / L.radius, 0.0, 1.0);
+                    att = att * att * sqrt(att);
+                    if (L.type == 2u) {
+                        float cone = dot(-ld, normalize(L.dir));
+                        att *= smoothstep(L.cos_outer, L.cos_outer + 0.08, cone);
+                    }
+                    if (att > 0.005) {
+                        float vis = 1.0;
+                        if (pt_shadows < 6u) {
+                            vis = trace_voxel_shadow(ro, ld, max(d - 0.12, 0.05));
+                            pt_shadows++;
+                        }
+                        if (vis > 0.0) {
+                            if (raw_nl > 0.0) total_hdr += eval_pbr(N, V, ld, albedo, roughness, metallic, L.color * att) * vis;
+                            else if (soft_wrap) total_hdr += albedo * (L.color * att) * (ndotl * 0.60 * vis);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    imageStore(u_LightOut, px, vec4(total_hdr, 1.0));
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_outline.frag">
+#version 460
+
+layout(location = 0) out vec4 FragColor;
+
+void main() {
+    FragColor = vec4(0.0, 0.0, 0.0, 0.85);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_outline.vert">
+#version 460
+
+layout(push_constant) uniform OutPush {
+    vec4 box_min;
+    vec4 box_size;
+} op;
+
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+const vec3 EDGES[24] = vec3[24](
+    vec3(0,0,0), vec3(1,0,0), vec3(1,0,0), vec3(1,0,1), vec3(1,0,1), vec3(0,0,1), vec3(0,0,1), vec3(0,0,0),
+    vec3(0,1,0), vec3(1,1,0), vec3(1,1,0), vec3(1,1,1), vec3(1,1,1), vec3(0,1,1), vec3(0,1,1), vec3(0,1,0),
+    vec3(0,0,0), vec3(0,1,0), vec3(1,0,0), vec3(1,1,0), vec3(1,0,1), vec3(1,1,1), vec3(0,0,1), vec3(0,1,1)
+);
+
+void main() {
+    vec3 sz = op.box_size.xyz;
+    vec3 p = op.box_min.xyz + sz * 0.5 + (EDGES[gl_VertexIndex] - 0.5) * (sz + vec3(0.004));
+    vec4 clip = u_ViewProj * vec4(p - u_CamPos.xyz, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_sky.frag">
+#version 460
+
+layout(push_constant) uniform SkyPush {
+    vec4 dir_size;
+    vec4 tint;
+} sp;
+
+layout(set = 0, binding = 7) uniform sampler2D u_SkyTex;
+
+layout(location = 0) in vec2 v_UV;
+layout(location = 0) out vec4 FragColor;
+
+void main() {
+    vec4 tex = texture(u_SkyTex, v_UV);
+    float lum = max(tex.r, max(tex.g, tex.b));
+    float a = tex.a * smoothstep(0.02, 0.12, lum) * sp.tint.a;
+    if (a < 0.01) discard;
+    FragColor = vec4(tex.rgb * sp.tint.rgb, a);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_sky.vert">
+#version 460
+
+layout(push_constant) uniform SkyPush {
+    vec4 dir_size;
+    vec4 tint;
+} sp;
+
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+
+layout(location = 0) out vec2 v_UV;
+
+const vec2 CORNERS[6] = vec2[6](
+    vec2(-1.0, -1.0), vec2( 1.0, -1.0), vec2( 1.0,  1.0),
+    vec2(-1.0, -1.0), vec2( 1.0,  1.0), vec2(-1.0,  1.0)
+);
+const vec2 UVS[6] = vec2[6](
+    vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0),
+    vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0)
+);
+
+void main() {
+    vec3 fwd = normalize(sp.dir_size.xyz);
+    vec3 ref = (abs(fwd.y) < 0.99) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 right = normalize(cross(ref, fwd));
+    vec3 up    = cross(fwd, right);
+    vec2 c = CORNERS[gl_VertexIndex];
+    vec3 pos = fwd * 100.0 + (right * c.x + up * c.y) * sp.dir_size.w;
+    v_UV = UVS[gl_VertexIndex];
+    vec4 clip = u_ViewProj * vec4(pos, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_solid.frag">
+#version 460
+
+layout(set = 0, binding = 6) uniform sampler2DArray u_TexArray;
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+/* SSOT per-layer texture metadata (bit 3 = selective_emissive) */
+layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
+    uint g_tex_meta[];
+};
+
+layout(location = 0) in vec2 v_UV;
+layout(location = 1) flat in uint v_TexLayer;
+layout(location = 2) in float v_AO;
+layout(location = 3) in vec3 v_WorldPos;
+layout(location = 4) in vec3 v_Normal;
+layout(location = 5) flat in vec2 v_Mat;
+
+layout(location = 0) out vec4 o_Albedo;
+layout(location = 1) out vec4 o_Normal;
+layout(location = 2) out vec4 o_RelPos;
+
+void main() {
+    /* Direct REPEAT sampling (no fract) preserves continuous screen-space derivatives for mipmaps + anisotropy */
+    vec4 albedo = texture(u_TexArray, vec3(v_UV, float(v_TexLayer)));
+    if (albedo.a < 0.10) discard;
+    vec3 N = normalize(v_Normal);
+    float rough = clamp(v_Mat.x, 0.08, 0.98);
+    float prof  = floor(v_Mat.y + 0.5);
+    /* SSOT selective emissive (bit 3): flame/glass glows bright, wood/iron frame stays natural */
+    uint meta = g_tex_meta[v_TexLayer & 2047u];
+    if ((prof >= 2.5) && ((meta & 8u) != 0u)) {
+        float luma = dot(albedo.rgb, vec3(0.299, 0.587, 0.114));
+        if (luma < 0.36) prof = 2.0;
+    }
+    float packed_mat = prof * 2.0 + rough;
+    if (v_AO < 0.0) {
+        albedo.rgb *= -v_AO;
+        o_Albedo = vec4(albedo.rgb, 1.0);
+    } else {
+        o_Albedo = vec4(albedo.rgb, v_AO);
+    }
+    o_Normal = vec4(N * 0.5 + 0.5, 1.0);
+    o_RelPos = vec4(v_WorldPos - u_CamPos.xyz, packed_mat);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_solid.vert">
+#version 460
+
+layout(std430, set = 0, binding = 0) readonly buffer SolidFaces {
+    uvec2 g_faces[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer SectionOrigins {
+    ivec4 g_origins[];
+};
+layout(std140, set = 0, binding = 9) uniform WorldUniforms {
+    mat4  u_ViewProj;
+    vec4  u_CamPos;
+    vec4  u_FogColorEnd;
+    ivec4 u_OccOriginCount;
+    vec4  u_AmbientFrame;
+};
+/* SSOT per-layer texture metadata: bits 0..2=light_profile, bit 3=selective_emissive, bits 4..5=uv_crop, bit 6=is_lava */
+layout(std430, set = 0, binding = 13) readonly buffer TexMeta {
+    uint g_tex_meta[];
+};
+struct BodyXform {
+    vec4 pos_scale;
+    vec4 quat;
+};
+layout(std430, set = 0, binding = 14) readonly buffer BodyBuf {
+    BodyXform g_bodies[];
+};
+
+vec3 qrot(vec4 q, vec3 v) {
+    vec3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+layout(location = 0) out vec2 v_UV;
+layout(location = 1) flat out uint v_TexLayer;
+layout(location = 2) out float v_AO;
+layout(location = 3) out vec3 v_WorldPos;
+layout(location = 4) out vec3 v_Normal;
+layout(location = 5) flat out vec2 v_Mat;
+
+const vec3 QUAD_OFFSETS[6][6] = vec3[6][6](
+    vec3[6](vec3(0,0,1), vec3(1,0,1), vec3(1,1,1), vec3(0,0,1), vec3(1,1,1), vec3(0,1,1)),
+    vec3[6](vec3(1,0,0), vec3(0,0,0), vec3(0,1,0), vec3(1,0,0), vec3(0,1,0), vec3(1,1,0)),
+    vec3[6](vec3(1,0,1), vec3(1,0,0), vec3(1,1,0), vec3(1,0,1), vec3(1,1,0), vec3(1,1,1)),
+    vec3[6](vec3(0,0,0), vec3(0,0,1), vec3(0,1,1), vec3(0,0,0), vec3(0,1,1), vec3(0,1,0)),
+    vec3[6](vec3(0,1,1), vec3(1,1,1), vec3(1,1,0), vec3(0,1,1), vec3(1,1,0), vec3(0,1,0)),
+    vec3[6](vec3(0,0,0), vec3(1,0,0), vec3(1,0,1), vec3(0,0,0), vec3(1,0,1), vec3(0,0,1))
+);
+const vec3 FACE_NORMALS[6] = vec3[6](
+    vec3(0,0,1), vec3(0,0,-1), vec3(1,0,0), vec3(-1,0,0), vec3(0,1,0), vec3(0,-1,0)
+);
+const vec2 QUAD_UVS[6] = vec2[6](
+    vec2(0,1), vec2(1,1), vec2(1,0), vec2(0,1), vec2(1,0), vec2(0,0)
+);
+
+void main() {
+    uint face_idx = uint(gl_VertexIndex) / 6u;
+    uint corner   = uint(gl_VertexIndex) % 6u;
+    uvec2 pf      = g_faces[face_idx];
+    uint lo = pf.x;
+    uint hi = pf.y;
+    vec3 bpos = vec3(float(lo & 31u), float((lo >> 5) & 31u), float((lo >> 10) & 31u));
+    uint nrm  = (lo >> 15) & 7u;
+    v_TexLayer = (lo >> 18) & 0x3FFFu;
+    ivec3 sec_origin = g_origins[gl_BaseInstance].xyz;
+    float fw = float((hi & 15u) + 1u);
+    float fh = float(((hi >> 4) & 15u) + 1u);
+    vec3 qscale = (nrm < 2u) ? vec3(fw, fh, 1.0) : (nrm < 4u) ? vec3(1.0, fh, fw) : vec3(fw, 1.0, fh);
+    uint pbr_tag = (hi >> 28) & 15u;
+    vec3 qoff = QUAD_OFFSETS[nrm][corner];
+    vec3 world_pos = vec3(sec_origin) + bpos + qoff * qscale;
+    v_Normal   = FACE_NORMALS[nrm];
+    v_UV       = QUAD_UVS[corner] * vec2(fw, fh);
+    uint ao_bits = (hi >> 8) & 0xFFu;
+    v_AO = 0.65 + 0.35 * (float((ao_bits >> ((corner & 3u) * 2u)) & 3u) / 3.0);
+
+    uint meta0 = g_tex_meta[v_TexLayer & 2047u];
+
+    if (pbr_tag == 3u) {
+        /* Sub-voxel face (3/20 SHAPE): u0(4)|v0(4)|du_m1(4)|dv_m1(4)|depth4(4)|ao(8)|3(4) */
+        float u0 = float(hi & 15u) * 0.0625;
+        float v0 = float((hi >> 4u) & 15u) * 0.0625;
+        float du = float(((hi >> 8u) & 15u) + 1u) * 0.0625;
+        float dv = float(((hi >> 12u) & 15u) + 1u) * 0.0625;
+        uint  d4 = (hi >> 16u) & 15u;
+        float dep = float(((nrm & 1u) == 0u) ? (d4 + 1u) : d4) * 0.0625;
+        uint  sao = (hi >> 20u) & 0xFFu;
+        v_AO = 0.65 + 0.35 * (float((sao >> ((corner & 3u) * 2u)) & 3u) / 3.0);
+
+        vec3 lpos;
+        if (nrm < 2u) {
+            float lx = u0 + qoff.x * du;
+            float ly = v0 + qoff.y * dv;
+            lpos = vec3(lx, ly, dep);
+            v_UV = vec2((nrm == 0u) ? lx : (1.0 - lx), 1.0 - ly);
+        } else if (nrm < 4u) {
+            float lz = u0 + qoff.z * du;
+            float ly = v0 + qoff.y * dv;
+            lpos = vec3(dep, ly, lz);
+            v_UV = vec2((nrm == 2u) ? (1.0 - lz) : lz, 1.0 - ly);
+        } else {
+            float lx = u0 + qoff.x * du;
+            float lz = v0 + qoff.z * dv;
+            lpos = vec3(lx, dep, lz);
+            v_UV = vec2(lx, lz);
+        }
+        world_pos = vec3(sec_origin) + bpos + lpos;
+        /* SSOT UV crop mode (bits 4..5 of g_tex_meta): 1=torch, 2=lantern, 3=candle */
+        uint crop_mode = (meta0 >> 4u) & 3u;
+        if (crop_mode != 0u) {
+            float q_u = (nrm < 2u) ? qoff.x : ((nrm < 4u) ? qoff.z : qoff.x);
+            float q_v = (nrm < 4u) ? qoff.y : qoff.z;
+            if (crop_mode == 1u) {
+                if (nrm < 4u) v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(1.0, 6.0/16.0, q_v));
+                else          v_UV = vec2(mix(7.0/16.0, 9.0/16.0, q_u), mix(6.0/16.0, 8.0/16.0, q_v));
+            } else if (crop_mode == 2u) {
+                if (nrm < 4u) v_UV = vec2(mix(0.0, 6.0/16.0, q_u), mix(9.0/16.0, 2.0/16.0, q_v));
+                else          v_UV = vec2(mix(0.0, 6.0/16.0, q_u), mix(9.0/16.0, 15.0/16.0, q_v));
+            } else {
+                if (nrm < 4u) v_UV = vec2(mix(0.0, 2.0/16.0, q_u), mix(14.0/16.0, 8.0/16.0, q_v));
+                else          v_UV = vec2(mix(0.0, 2.0/16.0, q_u), mix(6.0/16.0, 8.0/16.0, q_v));
+            }
+        }
+        v_Mat = vec2(0.82, 0.0);
+    } else if (pbr_tag == 2u) {
+        /* Fluid face: hi bits 25..27 = level (0..7), bit 24 = falling, bits 16..23 = roughness */
+        uint fl_lvl  = (hi >> 25) & 7u;
+        uint fl_fall = (hi >> 24) & 1u;
+        uint gframe  = floatBitsToUint(u_AmbientFrame.w);
+        float top_h  = (fl_fall == 1u) ? 1.0 : clamp(0.875 - float(fl_lvl) * 0.11, 0.10, 0.875);
+        if (qoff.y > 0.5) {
+            world_pos.y = float(sec_origin.y) + bpos.y + top_h;
+        } else if (nrm < 4u) {
+            v_UV.y *= top_h;
+        }
+        bool is_lava = ((meta0 & 64u) != 0u);
+        bool is_flow = (fl_lvl > 0u || fl_fall == 1u);
+        uint anim_f  = is_lava ? ((gframe >> 3u) & 15u) : ((gframe >> 2u) & 15u);
+        v_TexLayer   = v_TexLayer + (is_flow ? 16u : 0u) + anim_f;
+        float ftime  = float(gframe & 0xFFFFu);
+        float spd    = is_lava ? (is_flow ? 0.006 : 0.0015) : (fl_fall == 1u ? 0.022 : (is_flow ? 0.012 : 0.002));
+        if (nrm < 4u) v_UV.y -= ftime * spd;
+        else          v_UV.y += ftime * spd;
+        float rough  = clamp(float((hi >> 16) & 0xFFu) / 255.0, 0.08, 0.98);
+        v_Mat = vec2(rough, 0.0);
+    } else if (pbr_tag == 1u) {
+        float rough = clamp(float((hi >> 16) & 0xFFu) / 255.0, 0.08, 0.98);
+        float metal = float((hi >> 24) & 1u);
+        v_Mat = vec2(rough, metal);
+    } else {
+        v_Mat = vec2(0.85, 0.0);
+    }
+
+    uint bid = uint(g_origins[gl_BaseInstance].w) & 63u;
+    if (bid > 0u) {
+        BodyXform bx = g_bodies[bid];
+        world_pos = bx.pos_scale.xyz + qrot(bx.quat, world_pos * bx.pos_scale.w);
+        v_Normal  = qrot(bx.quat, v_Normal);
+    }
+
+    uint prof = g_tex_meta[v_TexLayer & 2047u] & 7u;
+    v_Mat.y = (prof != 0u) ? float(prof) : v_Mat.y;
+    v_WorldPos = world_pos;
+
+    vec4 clip = u_ViewProj * vec4(world_pos - u_CamPos.xyz, 1.0);
+    clip.z = clip.z * 0.5 + clip.w * 0.5;
+    gl_Position = clip;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_ui.frag">
+#version 460
+
+layout(push_constant) uniform Push {
+    vec2 u_FbSize;
+    uint u_HasSceneTex;
+} pc;
+
+layout(std140, set = 0, binding = 1) uniform UiClips {
+    vec4 u_Clips[64];
+};
+
+layout(set = 0, binding = 2) uniform sampler2DArray u_UiTexArray;
+
+layout(location = 0) in vec2 v_LocalPx;
+layout(location = 1) in vec2 v_SizePx;
+layout(location = 2) in vec4 v_Col;
+layout(location = 3) in vec4 v_BorderCol;
+layout(location = 4) in float v_Radius;
+layout(location = 5) in float v_BorderPx;
+layout(location = 6) flat in uint v_ClipId;
+layout(location = 7) flat in uint v_Flags;
+
+layout(location = 0) out vec4 FragColor;
+
+float sd_rounded_box(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+    if (v_ClipId > 0u && v_ClipId < 64u) {
+        vec4 cr = u_Clips[v_ClipId];
+        vec2 sc = vec2(gl_FragCoord.x, pc.u_FbSize.y - gl_FragCoord.y);
+        if (sc.x < cr.x || sc.x > cr.z || sc.y < cr.y || sc.y > cr.w) {
+            discard;
+        }
+    }
+
+    if (v_Flags == 1u) {
+        FragColor = v_Col;
+        return;
+    }
+
+    if (v_Flags == 2u) {
+        vec2 uv = (v_LocalPx / v_SizePx) * 2.0 - 1.0;
+        uv.y = -uv.y;
+        float r = length(uv);
+        float hue_cur = v_Col.r;
+        float sat_cur = v_Col.g;
+        float val_cur = v_Col.b;
+        if (r >= 0.65 && r <= 1.0) {
+            float ang = atan(uv.y, uv.x);
+            float h = fract(ang / 6.2831853);
+            vec3 rgb = hsv2rgb(vec3(h, 1.0, 1.0));
+            float aa_ring = smoothstep(0.65, 0.68, r) * (1.0 - smoothstep(0.96, 0.99, r));
+            float ha = hue_cur * 6.2831853;
+            vec2 hp = vec2(cos(ha), sin(ha)) * 0.82;
+            float hd = length(uv - hp);
+            if (hd < 0.09 && hd > 0.055) rgb = vec3(1.0);
+            FragColor = vec4(rgb, aa_ring);
+            return;
+        }
+        float dm = abs(uv.x) + abs(uv.y);
+        if (dm <= 0.58) {
+            float u = (uv.x + uv.y) / 1.12 + 0.5;
+            float v = (uv.y - uv.x) / 1.12 + 0.5;
+            float s = clamp(u, 0.0, 1.0);
+            float val = clamp(v, 0.0, 1.0);
+            vec3 rgb = hsv2rgb(vec3(hue_cur, s, val));
+            float aa_d = 1.0 - smoothstep(0.54, 0.58, dm);
+            vec2 mp = vec2((sat_cur - val_cur) * 0.56, (sat_cur + val_cur - 1.0) * 0.56);
+            float md = length(uv - mp);
+            if (md < 0.075 && md > 0.045) rgb = vec3(1.0);
+            FragColor = vec4(rgb, aa_d);
+            return;
+        }
+        discard;
+    }
+
+    if (v_Flags == 6u) {
+        vec3 dcol = texture(u_UiTexArray, vec3(v_LocalPx / 64.0, 1.0)).rgb;
+        FragColor = vec4(dcol * v_Col.rgb, v_Col.a);
+        return;
+    }
+
+    if (v_Flags == 7u) {
+        vec4 ic = texture(u_UiTexArray, vec3(v_LocalPx / v_SizePx, v_Radius));
+        if (ic.a < 0.05) discard;
+        FragColor = ic * v_Col;
+        return;
+    }
+
+    if (v_Flags == 8u) {
+        FragColor = v_Col;
+        return;
+    }
+
+    if (v_Flags >= 9u && v_Flags <= 11u) {
+        /* 3D isometric Minecraft block (9=full cube, 10=half slab, 11=thin plate) in 1 UI quad */
+        float h_frac  = (v_Flags == 9u) ? 1.0 : ((v_Flags == 10u) ? 0.5 : 0.25);
+        float y_shift = 1.0 - h_frac;
+        vec2 p = (v_LocalPx / max(v_SizePx, vec2(1.0))) * 2.0 - 1.0;
+        const float s  = 0.90;
+        const float hx = s * 0.8660254;
+        const float hy = s * 0.50;
+        float x = p.x / hx;
+        float y = p.y / hy - y_shift;
+
+        float tex_top   = v_Radius;
+        float tex_left  = v_BorderPx;
+        float tex_right = floor(v_BorderCol.r * 255.0 + 0.5) + floor(v_BorderCol.g * 255.0 + 0.5) * 256.0;
+
+        vec2  uv = vec2(0.0);
+        float layer = -1.0;
+        float shade = 1.0;
+
+        float tu = 0.5 * ((y + 2.0) + x);
+        float tv = 0.5 * ((y + 2.0) - x);
+        if (tu >= 0.0 && tu <= 1.0 && tv >= 0.0 && tv <= 1.0) {
+            uv = vec2(tu, tv);
+            layer = tex_top;
+            shade = 1.00;
+        } else if (x <= 0.0) {
+            float lu = x + 1.0;
+            float lv = 0.5 * (y - x);
+            if (lu >= 0.0 && lu <= 1.0 && lv >= 0.0 && lv <= h_frac) {
+                uv = vec2(lu, lv + y_shift);
+                layer = tex_left;
+                shade = 0.80;
+            }
+        } else {
+            float ru = x;
+            float rv = 0.5 * (y + x);
+            if (ru >= 0.0 && ru <= 1.0 && rv >= 0.0 && rv <= h_frac) {
+                uv = vec2(ru, rv + y_shift);
+                layer = tex_right;
+                shade = 0.60;
+            }
+        }
+
+        if (layer < 0.0) discard;
+        vec4 ic = texture(u_UiTexArray, vec3(clamp(uv, 0.001, 0.999), layer));
+        if (ic.a < 0.05) discard;
+        FragColor = vec4(ic.rgb * shade * v_Col.rgb, ic.a * v_Col.a);
+        return;
+    }
+
+    if (v_Flags == 4u || v_Flags == 5u) {
+        float dl = v_LocalPx.x, dt = v_LocalPx.y;
+        float dr = v_SizePx.x - v_LocalPx.x, db = v_SizePx.y - v_LocalPx.y;
+        float dmin = min(min(dl, dt), min(dr, db));
+        bool tl = (dt <= dr && dt < db && dt <= dl) || (dl < dr && dl <= db && dl < dt);
+        float bw = clamp(v_BorderPx, 1.5, 4.0);
+        if (v_Flags == 4u) {
+            if (dmin < 1.0) { FragColor = vec4(v_BorderCol.rgb * 0.35, 1.0); return; }
+            if (dmin < 1.0 + bw) {
+                vec3 c = tl ? v_BorderCol.rgb * 0.45 : mix(v_BorderCol.rgb, vec3(1.0), 0.35);
+                FragColor = vec4(c, 1.0); return;
+            }
+            FragColor = v_Col; return;
+        } else {
+            float fw = bw + 2.0;
+            if (dmin < 1.0) { FragColor = vec4(v_BorderCol.rgb * 0.25, 1.0); return; }
+            if (dmin < fw) {
+                vec3 c = tl ? mix(v_BorderCol.rgb, vec3(1.0), 0.32) : v_BorderCol.rgb * 0.45;
+                FragColor = vec4(c, 1.0); return;
+            }
+            FragColor = v_Col; return;
+        }
+    }
+
+    vec2 half_sz = v_SizePx * 0.5;
+    vec2 p = v_LocalPx - half_sz;
+    float r = clamp(v_Radius, 0.0, min(half_sz.x, half_sz.y));
+    float d = sd_rounded_box(p, half_sz, r);
+    if (d > 0.5) discard;
+
+    float aa = 1.0 - smoothstep(-0.5, 0.5, d);
+    vec4 col = v_Col;
+    if (v_BorderPx > 0.0) {
+        float bm = smoothstep(-v_BorderPx - 0.5, -v_BorderPx + 0.5, d);
+        col = mix(v_Col, v_BorderCol, bm);
+    }
+    FragColor = vec4(col.rgb, col.a * aa);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_render/shaders/vk/vk_ui.vert">
+#version 460
+
+struct UiQuad {
+    vec4 rect;
+    uint col_rgba;
+    uint border_rgba;
+    float radius;
+    float border_px;
+    uint clip_id;
+    uint flags;
+    uint _pad0;
+    uint _pad1;
+};
+
+layout(push_constant) uniform Push {
+    vec2 u_FbSize;
+    uint u_HasSceneTex;
+} pc;
+
+layout(std430, set = 0, binding = 0) readonly buffer UiQuads {
+    UiQuad g_quads[];
+};
+
+layout(location = 0) out vec2 v_LocalPx;
+layout(location = 1) out vec2 v_SizePx;
+layout(location = 2) out vec4 v_Col;
+layout(location = 3) out vec4 v_BorderCol;
+layout(location = 4) out float v_Radius;
+layout(location = 5) out float v_BorderPx;
+layout(location = 6) flat out uint v_ClipId;
+layout(location = 7) flat out uint v_Flags;
+
+const vec2 CORNERS[6] = vec2[6](
+    vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
+    vec2(0.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)
+);
+
+vec4 unpack_rgba(uint c) {
+    return vec4(
+        float(c & 255u),
+        float((c >> 8u) & 255u),
+        float((c >> 16u) & 255u),
+        float((c >> 24u) & 255u)
+    ) / 255.0;
+}
+
+void main() {
+    uint qid = uint(gl_VertexIndex) / 6u;
+    uint cid = uint(gl_VertexIndex) % 6u;
+    UiQuad q = g_quads[qid];
+    vec2 c = CORNERS[cid];
+    vec2 px = q.rect.xy + c * q.rect.zw;
+    vec2 ndc = (px / max(pc.u_FbSize, vec2(1.0))) * 2.0 - 1.0;
+    gl_Position = vec4(ndc.x, ndc.y, 0.0, 1.0);
+    v_LocalPx   = c * q.rect.zw;
+    v_SizePx    = q.rect.zw;
+    v_Col       = unpack_rgba(q.col_rgba);
+    v_BorderCol = unpack_rgba(q.border_rgba);
+    v_Radius    = q.radius;
+    v_BorderPx  = q.border_px;
+    v_ClipId    = q.clip_id;
+    v_Flags     = q.flags;
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: voxelflow_world_nav.txt
+================================================================================
+<project name="voxelflow" folder="voxelflow_world_nav">
+
+<file path="voxelflow/engine_src/voxelflow_world_nav/CMakeLists.txt">
+cmake_minimum_required(VERSION 3.16)
+project(voxelflow_world_nav C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_library(voxelflow_world_nav SHARED
+    src/world_bitmask.c
+    src/nav_solver.c
+)
+
+target_include_directories(voxelflow_world_nav PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+if(MSVC)
+    target_compile_options(voxelflow_world_nav PRIVATE /O2 /W4 /WX)
+else()
+    target_compile_options(voxelflow_world_nav PRIVATE -O3 -msse4.2 -Wall -Wextra -Werror -fno-math-errno)
+endif()
+
+add_executable(vf_world_nav_tests tests/test_world_nav.c)
+target_link_libraries(vf_world_nav_tests PRIVATE voxelflow_world_nav)
+if(NOT MSVC)
+    target_link_libraries(vf_world_nav_tests PRIVATE m)
+    target_compile_options(vf_world_nav_tests PRIVATE -O3 -msse4.2 -Wall -Wextra -Werror)
+endif()
+
+enable_testing()
+add_test(NAME world_nav_dod_tests COMMAND vf_world_nav_tests)
+</file>
+
+</project>

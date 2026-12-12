@@ -30,7 +30,8 @@ enum {
     VF_PHYS_FLAG_ONGROUND     = (1u << 2),
     VF_BODY_FLAG_FLY          = (1u << 3),
     VF_PHYS_FLAG_BAKE_ON_REST = (1u << 4),
-    VF_BODY_FLAG_PICKUP       = (1u << 5)
+    VF_BODY_FLAG_PICKUP       = (1u << 5),
+    VF_BODY_FLAG_SEATED       = (1u << 6)
 };
 
 /* 32-byte aligned AoSoA<8> tile for AVX1 / AVX2+FMA (__m256) batch integration */

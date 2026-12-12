@@ -1,0 +1,60 @@
+time 0.25
+mode 1
+clear 2 22 2 28 36 26
+set 10 25 8 glowstone
+set 10 25 9 cobblestone
+set 10 25 10 subspace_anchor
+set 10 25 11 cobblestone
+set 10 25 12 cobblestone
+set 8 25 10 cobblestone
+set 9 25 10 cobblestone
+set 11 25 10 cobblestone
+set 12 25 10 cobblestone
+set 9 25 9 imu_sensor
+set 10 26 10 helm 0
+set 10 26 9 redstone_bus
+set 10 26 8 propeller 0
+set 11 26 10 redstone_bus
+set 12 26 10 redstone_bus
+set 12 26 11 redstone_bus
+set 12 26 12 propeller 3
+set 10 26 11 redstone_bus
+set 10 26 12 coupler 1
+set 9 26 10 redstone_bus
+set 8 26 10 redstone_bus
+set 8 27 10 redstone_bus
+set 8 28 10 redstone_bus
+set 8 29 10 redstone_bus
+set 9 29 10 redstone_bus
+set 10 29 10 redstone_bus
+set 11 29 10 redstone_bus
+set 10 29 9 redstone_bus
+set 10 29 11 redstone_bus
+set 8 29 9 lift_balloon
+set 8 29 11 lift_balloon
+set 9 29 9 lift_balloon
+set 9 29 11 lift_balloon
+set 11 29 9 lift_balloon
+set 11 29 11 lift_balloon
+set 10 29 8 lift_balloon
+set 10 29 12 lift_balloon
+set 12 29 10 lift_balloon
+set 8 30 10 lift_balloon
+set 9 30 10 lift_balloon
+set 10 30 10 lift_balloon
+set 11 30 10 lift_balloon
+set 10 30 9 lift_balloon
+set 10 30 11 lift_balloon
+box 9 25 15 11 25 16 cobblestone
+set 10 26 15 coupler 0
+set 11 26 15 redstone_bus
+box 18 24 6 24 24 26 cobblestone
+set 19 25 6 redstone_block
+box 19 25 7 19 25 23 redstone_wire
+set 22 25 8 lever
+set 22 25 9 redstone_bus
+set 22 25 10 linear_slider 4
+set 22 25 13 lever
+set 22 25 14 redstone_bus
+set 22 25 15 hinge_360 4
+tp 10 27 16

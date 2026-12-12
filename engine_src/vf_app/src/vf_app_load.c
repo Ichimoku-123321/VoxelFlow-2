@@ -12,6 +12,8 @@ void load_world_file(void) {
         for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) remap[i] = VF_CONT_NONE;
         int has_rdst = 0;
         int has_babb = 0;
+        vf_body_load_ctx_t bctx;
+        memset(&bctx, 0, sizeof(bctx));
         uint32_t thdr[2];
         while (fread(thdr, sizeof(uint32_t), 2u, f) == 2u) {
             uint32_t tag = thdr[0], len = thdr[1];
@@ -206,6 +208,8 @@ void load_world_file(void) {
                     }
                     resynth_all_tool_icons();
                 }
+            } else {
+                (void)vf_load_bodies_v3_tag(f, tag, len, &bctx);
             }
             /* Forward-compatible seek: cleanly skips any unknown future chunk or trailing bytes */
             fseek(f, next_pos, SEEK_SET);
@@ -241,6 +245,7 @@ void load_world_file(void) {
             }
             g_rs.dirty_graph = 1u;
         }
+        vf_load_bodies_v3_finalize(&bctx);
         fclose(f);
         return;
     }

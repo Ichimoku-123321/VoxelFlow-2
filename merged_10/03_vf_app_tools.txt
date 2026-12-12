@@ -1,0 +1,4395 @@
+================================================================================
+=== SOURCE BUNDLE: tools.txt
+================================================================================
+<project name="voxelflow" folder="tools">
+
+<file path="voxelflow/engine_src/tools/check_arch_dag.py">
+#!/usr/bin/env python3
+import os, subprocess, sys
+
+LAYERS = [
+    ("vf_core",     "vf_core_obj",     0),
+    ("vf_world",    "vf_world_obj",    1),
+    ("vf_redstone", "vf_redstone_obj", 2),
+    ("vf_physics",  "vf_physics_obj",  3),
+    ("vf_render",   "vf_render_obj",   4),
+    ("vf_app",      "vf_app_obj",      5),
+]
+
+def main():
+    if len(sys.argv) < 3:
+        print("Usage: check_arch_dag.py <build_dir> <src_dir>", file=sys.stderr)
+        return 2
+    build_dir, src_dir = sys.argv[1], sys.argv[2]
+
+    defined = {}
+    undefs = {}
+    total_objs = 0
+
+    for mod, tgt, rank in LAYERS:
+        tdir = os.path.join(build_dir, "CMakeFiles", f"{tgt}.dir")
+        if not os.path.isdir(tdir):
+            print(f"[FAIL] Missing object directory for {tgt}: {tdir}", file=sys.stderr)
+            return 1
+        objs = []
+        for root, _, files in os.walk(tdir):
+            for fn in sorted(files):
+                if fn.endswith(".o"):
+                    objs.append(os.path.join(root, fn))
+        if not objs:
+            print(f"[FAIL] No .o files found in {tdir}", file=sys.stderr)
+            return 1
+        total_objs += len(objs)
+        for full in objs:
+            fn = os.path.basename(full)
+            for ln in subprocess.check_output(["nm", "-g", "--defined-only", full], text=True).splitlines():
+                p = ln.split()
+                if len(p) >= 3:
+                    defined[p[-1]] = (mod, rank, fn)
+            undefs[(mod, rank, fn)] = [
+                ln.split()[-1]
+                for ln in subprocess.check_output(["nm", "-u", full], text=True).splitlines()
+                if ln.split()
+            ]
+
+    viols = []
+    for (smod, srank, sfn), syms in sorted(undefs.items()):
+        for sym in syms:
+            if sym in defined:
+                dmod, drank, dfn = defined[sym]
+                if srank < drank:
+                    viols.append((smod, sfn, dmod, dfn, sym))
+
+    if viols:
+        print(f"[FAIL] Found {len(viols)} upward DAG violations across L0..L5:", file=sys.stderr)
+        for smod, sfn, dmod, dfn, sym in viols:
+            print(f"  VIOLATION: {smod}/{sfn} -> {dmod}/{dfn} ({sym})", file=sys.stderr)
+        return 1
+
+    # Report >500-line active files for Phase B-3 tracking (non-fatal until B-3 completes)
+    over = []
+    skip = {"vf_vk_spv.h", "vf_pantry_cubes.h"}
+    for mod, _, _ in LAYERS:
+        for sub in ("include", "src"):
+            d = os.path.join(src_dir, mod, sub)
+            if not os.path.isdir(d):
+                continue
+            for fn in sorted(os.listdir(d)):
+                if fn in skip or not fn.endswith((".c", ".h")):
+                    continue
+                n = sum(1 for _ in open(os.path.join(d, fn), encoding="utf-8"))
+                if n > 500:
+                    over.append((n, f"{mod}/{sub}/{fn}"))
+    over.sort(reverse=True)
+    if over:
+        print(f"[FAIL] Found {len(over)} active files exceeding 500-line cap:", file=sys.stderr)
+        for n, rel in over:
+            print(f"  {n:4d}  {rel}", file=sys.stderr)
+        return 1
+
+    print(f"[PASS] arch_dag_guard_test: 0 upward violations across {total_objs} object files (L0..L5), 0 active files > 500 lines.")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_app__include.txt
+================================================================================
+<project name="voxelflow" folder="vf_app__include">
+
+<file path="voxelflow/engine_src/vf_app/include/vf_app_internal.h">
+#ifndef VF_APP_INTERNAL_H
+#define VF_APP_INTERNAL_H
+
+#include "vf_render_internal.h"
+#include "vf_cmd.h"
+
+/* L5 owned persistence tags & app orchestrators */
+#define STONE_SAVE_MAGIC_V1 0x56465331u /* 'VFS1' */
+#define STONE_SAVE_MAGIC    0x56465332u /* 'VFS2' */
+#define VF_TAG_RDST         0x54534452u /* 'RDST' */
+#define VF_TAG_BABB         0x42424142u /* 'BABB' */
+#define VF_TAG_FLUD         0x44554C46u /* 'FLUD' */
+#define VF_TAG_TOOL         0x4C4F4F54u /* 'TOOL' */
+
+void vf_app_register_hooks(void);
+void load_world_file(void);
+
+
+int vf_app_try_use_rmb(void);
+extern uint8_t g_helm_lmb;
+extern uint8_t g_helm_rmb_ticks;
+void vf_cmd_reset_palette(void);
+int  vf_cmd_parse_line_depth(const char *line, int depth);
+int  vf_cmd_exec_file_depth(const char *path, int depth);
+
+
+typedef struct vf_save_plyr_chunk {
+    float         px, py, pz;
+    int32_t       sel32;
+    vf_inv_slot_t inv[36];
+} vf_save_plyr_chunk_t;
+
+typedef struct vf_save_cont_rec {
+    uint16_t old_id, partner_id;
+    uint16_t burn, burn_max, cook, cooldown;
+    int32_t  wx, wy, wz;
+    uint8_t  type, slot_count, flags, pad;
+} vf_save_cont_rec_t;
+
+typedef struct vf_save_rdst_rec {
+    int32_t  wx, wy, wz;
+    uint8_t  kind, facing, param, state;
+    uint8_t  conn_mask, mirror, prev_clk, drum_id;
+} vf_save_rdst_rec_t;
+
+#endif /* VF_APP_INTERNAL_H */
+</file>
+
+<file path="voxelflow/engine_src/vf_app/include/vf_cmd.h">
+#ifndef VF_CMD_H
+#define VF_CMD_H
+
+/* ============================================================================
+ * VoxelFlow — Raster-Vector Command Engine, Smart Coords, Console & Socket API
+ *  - Strictly 64-byte (1 cache line) POD command packet (vf_cmd_t)
+ *  - Lock-free SPSC ring buffer (4096 slots) with 64B cache-line separation
+ *  - Non-blocking POSIX FIFO (/tmp/voxelflow.cmd) + AF_UNIX (/tmp/voxelflow.sock)
+ *  - Zero heap allocations in tick, Deferred Dirty-Commit via sec_write_blk()
+ * ============================================================================ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdatomic.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VF_CMD_RING_CAP   4096u
+#define VF_CMD_RING_MASK  (VF_CMD_RING_CAP - 1u)
+#define VF_CMD_FIFO_PATH  "/tmp/voxelflow.cmd"
+#define VF_CMD_SOCK_PATH  "/tmp/voxelflow.sock"
+#define VF_CMD_OUT_PATH   "/tmp/voxelflow.out"
+
+/* Smart coordinate mode encoding (packed into c0_mode / c1_mode) */
+#define VF_CM_ABS          0x00u
+#define VF_CM_AXIS_REL(a)  (1u << ((a) * 2u)) /* a in {0:X, 1:Y, 2:Z} */
+#define VF_CM_LOCAL        0x80u /* ^L ^U ^F camera-local basis (no-mix) */
+#define VF_CM_HIT          0x81u /* @hit */
+#define VF_CM_PLACE        0x82u /* @place */
+
+/* Console input event kinds (FFM-safe integer constants) */
+#define VF_CON_EV_TEXT     1
+#define VF_CON_EV_KEY      2
+
+#define VF_CON_KEY_ENTER   1
+#define VF_CON_KEY_BS      2
+#define VF_CON_KEY_DEL     3
+#define VF_CON_KEY_LEFT    4
+#define VF_CON_KEY_RIGHT   5
+#define VF_CON_KEY_HOME    6
+#define VF_CON_KEY_END     7
+#define VF_CON_KEY_UP      8
+#define VF_CON_KEY_DOWN    9
+#define VF_CON_KEY_TAB     10
+#define VF_CON_KEY_ESC     11
+
+typedef enum vf_cmd_op {
+    VF_CMD_NOP          = 0u,
+    VF_CMD_SET          = 1u,  /* coord0, blk_id, meta */
+    VF_CMD_BOX          = 2u,  /* coord0..coord1, blk_id, meta */
+    VF_CMD_BOXH         = 3u,  /* hollow box: coord0..coord1, blk_id, meta */
+    VF_CMD_LINE         = 4u,  /* 3D Bresenham: coord0 -> coord1, blk_id, meta */
+    VF_CMD_RING         = 5u,  /* horizontal ring: center=coord0, x1=R, y1=thick, blk_id, meta */
+    VF_CMD_CLEAR        = 6u,  /* box fill with VF_ST_AIR: coord0..coord1 */
+    VF_CMD_TP           = 7u,  /* coord0 (f32 bits in x0/y0/z0 or smart f0); meta bit0=yaw/pitch in x1,y1 */
+    VF_CMD_TIME         = 8u,  /* aux = float bits of time_u (0..1) */
+    VF_CMD_MODE         = 9u,  /* meta: 0=survival, 1=creative, 2=fly_on, 3=fly_off */
+    VF_CMD_RS           = 10u, /* coord0, blk_id=param, meta(bit0=mask,bit1=mir), x1=mask, y1=mir */
+    VF_CMD_DRUM         = 11u, /* coord0, blk_id=preset */
+    VF_CMD_DRUM_OP      = 12u, /* coord0, blk_id=row(0..63), aux=hex16 */
+    VF_CMD_TICK         = 13u, /* aux = N redstone ticks (commits batch first) */
+    VF_CMD_ASSERT_SIG   = 14u, /* coord0, aux = expected net_val (0..255) */
+    VF_CMD_ASSERT_BLK   = 15u, /* coord0, blk_id = expected VF_CELL_ID */
+    VF_CMD_BODY_DETACH  = 16u, /* coord0 = anchor pos */
+    VF_CMD_BODY_DRYDOCK = 17u, /* blk_id = bid, meta = 0|1 */
+    VF_CMD_BODY_ROT     = 18u, /* blk_id = bid, x0,y0,z0 = float bits (yaw,pitch,roll deg) */
+    VF_CMD_BODY_SET     = 19u, /* aux = bid, x0,y0,z0, blk_id, meta */
+    VF_CMD_ASSERT_BODY  = 20u, /* blk_id = bid, meta = 0:active|1:blocks|2:angle, aux = expected */
+    VF_CMD_HELM         = 21u, /* coord0, aux=8-bit btn mask, meta=1->blk_id=body_id */
+    VF_CMD_QUERY_POS    = 22u, /* query player position + yaw/pitch */
+    VF_CMD_QUERY_HIT    = 23u, /* query crosshair hit voxel + body_id + normal */
+    VF_CMD_QUERY_GET    = 24u, /* query block name/id/meta at coord0 */
+    VF_CMD_QUERY_RS     = 25u, /* query redstone node power/state at coord0 */
+    VF_CMD_BODY_LIST    = 26u, /* list active bodies */
+    VF_CMD_HELP         = 27u  /* print command reference */
+} vf_cmd_op_t;
+
+typedef struct vf_cmd {
+    uint8_t  op;         /* vf_cmd_op_t */
+    uint8_t  meta;       /* 4-bit block meta or sub-flags */
+    uint16_t blk_id;     /* block ID, param, preset, or row */
+    int32_t  x0;
+    int32_t  y0;
+    int32_t  z0;
+    int32_t  x1;
+    int32_t  y1;
+    int32_t  z1;
+    uint32_t aux;        /* extra payload: count, hex opcode, expected val, float bits */
+    float    f0[3];      /* smart-coord offsets for coord0 */
+    float    f1[3];      /* smart-coord offsets for coord1 */
+    uint8_t  c0_mode;    /* VF_CM_* encoding for coord0 */
+    uint8_t  c1_mode;    /* VF_CM_* encoding for coord1 */
+    int8_t   reply_slot; /* -1 = broadcast/none, 0..7 = AF_UNIX client slot */
+    uint8_t  c_flags;    /* reserved flags */
+    uint32_t pad0;
+} vf_cmd_t;
+
+_Static_assert(sizeof(vf_cmd_t) == 64u, "vf_cmd_t must be strictly 64 bytes (1 cache line)");
+
+typedef struct vf_cmd_ring {
+    _Alignas(64) _Atomic uint32_t head; /* Written by producer (IO thread / console / direct push) */
+    _Alignas(64) _Atomic uint32_t tail; /* Written by consumer (main game tick) */
+    _Alignas(64) vf_cmd_t         slots[VF_CMD_RING_CAP];
+} vf_cmd_ring_t;
+
+/* Public C / FFM API */
+int      vf_cmd_init(void);
+void     vf_cmd_shutdown(void);
+int      vf_cmd_push_raw(const vf_cmd_t *cmd);
+int      vf_cmd_exec_line(const char *line);
+int      vf_cmd_exec_file(const char *path);
+uint32_t vf_cmd_drain_tick(void);
+
+/* In-game console FFM API (4 new symbols: 49 -> 53) */
+int      vf_console_is_open(void);
+void     vf_console_toggle(int open, char prefix_char);
+void     vf_console_input_event(int kind, int key_or_codepoint, int mods);
+void     vf_menu_draw_console(int fb_w, int fb_h);
+
+/* Test / diagnostic helpers */
+void     vf_cmd_reset_stats(void);
+uint32_t vf_cmd_get_pass_count(void);
+uint32_t vf_cmd_get_fail_count(void);
+void     vf_console_log_append(const char *line);
+uint32_t vf_console_get_log_count(void);
+const char *vf_console_get_last_log(void);
+
+/* Internal shared hooks (between vf_cmd_io.c, vf_cmd_parse.c, vf_cmd_exec.c, vf_cmd_query.c) */
+vf_cmd_ring_t *vf_cmd_ring_ptr(void);
+void           vf_cmd_outf(const char *fmt, ...);
+void           vf_cmd_set_reply_slot(int8_t slot);
+int            vf_cmd_reply_emitted(void);
+int            vf_cmd_parse_line_ex(const char *line, int depth, int8_t reply_slot);
+int            vf_cmd_exec_file_ex(const char *path, int depth, int8_t reply_slot);
+int            vf_cmd_spawn_py(const char *script, char *const args[], int nargs);
+int            vf_cmd_resolve_i32(int32_t x, int32_t y, int32_t z, const float f[3], uint8_t mode,
+                                  int32_t *ox, int32_t *oy, int32_t *oz);
+int            vf_cmd_resolve_f32(int32_t x, int32_t y, int32_t z, const float f[3], uint8_t mode,
+                                  float *ox, float *oy, float *oz);
+void           vf_cmd_exec_query(const vf_cmd_t *c);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VF_CMD_H */
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_app__src.txt
+================================================================================
+<project name="voxelflow" folder="vf_app__src">
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_break.c">
+#include "vf_app_internal.h"
+
+void vf_stone_mine_hold(int lmb_down, float dt) {
+    static int     mining_active = 0;
+    static int32_t m_x = 0, m_y = 0, m_z = 0;
+    static float   m_prog = 0.0f;
+    static float   m_cd   = 0.0f;
+
+    if (g_seated_helm_nid != VF_RS_NONE) {
+        g_helm_lmb = (uint8_t)(lmb_down != 0);
+        g_mine_prog_ui = 0.0f;
+        return;
+    }
+    g_helm_lmb = 0u;
+    if (m_cd > 0.0f) m_cd -= dt;
+    if (!lmb_down || !g_hit_valid) {
+        if (mining_active) {
+            uint64_t key = pack_blk_key(m_x, m_y, m_z);
+            for (uint32_t i = 0; i < SP_DMG_CAP; ++i) {
+                if (g_dmg_hp[i].used && g_dmg_hp[i].key == key) { g_dmg_hp[i].used = 0; break; }
+            }
+            mining_active = 0;
+            m_prog = 0.0f;
+        }
+        g_mine_prog_ui = 0.0f;
+        return;
+    }
+    if (m_cd > 0.0f) return;
+
+    uint16_t blk = VF_CELL_ID(get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z));
+    if (blk == VF_ST_AIR || blk >= g_block_def_count) { g_mine_prog_ui = 0.0f; return; }
+    const vf_block_def_t *def = &g_block_defs[blk];
+    int is_fly = (g_phys.tiles[0].flags[0] & VF_BODY_FLAG_FLY) != 0;
+    if (g_creative_mode || is_fly) {
+        /* Creative (~) or Fly (V): instant break on click + 0.18s hold repeat */
+        mining_active = 0;
+        m_prog = 0.0f;
+        g_mine_prog_ui = 0.0f;
+        m_cd = 0.18f;
+        vf_stone_break();
+        return;
+    }
+    if (def->hardness_ticks == 0xFFFFu) { g_mine_prog_ui = 0.0f; return; }
+
+    if (!mining_active || g_hit_x != m_x || g_hit_y != m_y || g_hit_z != m_z) {
+        if (mining_active) {
+            uint64_t old_k = pack_blk_key(m_x, m_y, m_z);
+            for (uint32_t i = 0; i < SP_DMG_CAP; ++i) {
+                if (g_dmg_hp[i].used && g_dmg_hp[i].key == old_k) { g_dmg_hp[i].used = 0; break; }
+            }
+        }
+        mining_active = 1;
+        m_x = g_hit_x; m_y = g_hit_y; m_z = g_hit_z;
+        m_prog = 0.0f;
+    }
+
+    /* 9/20 TOOL_HARVEST — branchless 1-byte block harvest check & alloy DPS */
+    uint8_t hmask = g_block_harvest[blk];
+    uint8_t req_ore = (uint8_t)(hmask & (VF_HARV_REQ_IRON | VF_HARV_REQ_SILVER));
+    vf_inv_slot_t *held = &g_inv[g_selected];
+    uint8_t h_bit = (held->count > 0u) ? tool_harv_bit_from_item(held->item_id) : 0u;
+    uint8_t t_ore_mask = 0u;
+    float t_iron_pwr = VF_WOOD_BASE_POWER;
+    float t_silv_pwr = VF_WOOD_BASE_POWER;
+    float t_speed    = VF_WOOD_BASE_SPEED;
+    if (held->count > 0u && is_alloy_tool_item(held->item_id) && held->flags > 0u && g_tool_pool.used[held->flags]) {
+        uint8_t tid = held->flags;
+        t_ore_mask = g_tool_pool.ore_mask[tid];
+        t_iron_pwr = g_tool_pool.iron_power[tid];
+        t_silv_pwr = g_tool_pool.silver_power[tid];
+        t_speed    = g_tool_pool.speed_mult[tid];
+    } else if (held->count > 0u && held->item_id == g_tool_shears_id && (hmask & VF_HARV_SHEARS)) {
+        t_speed = 6.0f;
+    }
+    uint32_t can_harv   = ((t_ore_mask & req_ore) == req_ore);
+    uint32_t cls_match  = ((hmask & h_bit) != 0u);
+    uint32_t need_silv  = ((req_ore & VF_HARV_REQ_SILVER) != 0u);
+    uint32_t need_iron  = ((req_ore & VF_HARV_REQ_IRON) != 0u);
+    float eff_pwr = need_silv
+                  ? (need_iron ? (t_iron_pwr < t_silv_pwr ? t_iron_pwr : t_silv_pwr) : t_silv_pwr)
+                  : t_iron_pwr;
+    float dps = (cls_match ? (eff_pwr * t_speed) : (0.5f * t_speed));
+    if (!can_harv) dps *= 0.20f;
+    if (dps < 0.10f) dps = 0.10f;
+    float base_sec = (def->hardness_ticks > 0u) ? ((float)def->hardness_ticks * (1.0f / 64.0f)) : 0.05f;
+    float break_sec = base_sec / dps;
+    if (break_sec < 0.04f) break_sec = 0.04f;
+    if (break_sec > 8.0f)  break_sec = 8.0f;
+    m_prog += dt / break_sec;
+    g_mine_prog_ui = (m_prog < 1.0f) ? m_prog : 1.0f;
+
+    uint64_t key = pack_blk_key(m_x, m_y, m_z);
+    int slot = -1;
+    for (uint32_t i = 0; i < SP_DMG_CAP; ++i) {
+        if (g_dmg_hp[i].used && g_dmg_hp[i].key == key) { slot = (int)i; break; }
+        if (!g_dmg_hp[i].used && slot < 0) slot = (int)i;
+    }
+
+    if (m_prog >= 1.0f) {
+        if (slot >= 0) g_dmg_hp[slot].used = 0;
+        mining_active = 0;
+        m_prog = 0.0f;
+        g_mine_prog_ui = 0.0f;
+        m_cd = 0.14f;
+        vf_stone_break();
+    } else if (slot >= 0) {
+        g_dmg_hp[slot].key        = key;
+        g_dmg_hp[slot].wx         = m_x;
+        g_dmg_hp[slot].wy         = m_y;
+        g_dmg_hp[slot].wz         = m_z;
+        g_dmg_hp[slot].max_hp     = 1.0f;
+        g_dmg_hp[slot].hp         = 1.0f - m_prog;
+        g_dmg_hp[slot].cool_timer = 0.5f;
+        g_dmg_hp[slot].used       = 1;
+    }
+}
+
+void vf_stone_pick_block(void) {
+    if (!g_hit_valid) return;
+    uint16_t blk = VF_CELL_ID(get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z));
+    if (blk == VF_ST_AIR || blk >= g_block_def_count) return;
+    const vf_block_def_t *def = &g_block_defs[blk];
+    uint16_t base = (def->base_block_id != 0u && def->base_block_id < g_block_def_count) ? def->base_block_id : blk;
+    for (int i = 0; i < 9; ++i) {
+        if (g_inv[i].count > 0 && g_inv[i].item_id == base) {
+            g_selected = i;
+            g_dirty_disk = 1;
+            return;
+        }
+    }
+    free_slot_aux(g_inv[g_selected].item_id, g_inv[g_selected].flags);
+    g_inv[g_selected].item_id = base;
+    g_inv[g_selected].count   = is_shulker_block(base) ? 1u : 64u;
+    g_inv[g_selected].flags   = 0u;
+    if (is_shulker_block(base)) {
+        uint16_t cid = vf_cont_hash_find(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z));
+        if (cid < VF_CONT_MAX && g_cont.hdrs[cid].non_empty_mask != 0u) {
+            uint8_t bag = vf_shulker_bag_alloc(&g_cont);
+            vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, cid);
+            if (bag && sl) {
+                memcpy(g_cont.shulker_bags[bag].slots, sl, 27u * sizeof(vf_inv_slot_t));
+                g_inv[g_selected].flags = bag;
+            }
+        }
+    }
+    g_dirty_disk = 1;
+}
+
+void vf_stone_break(void) {
+    if (!g_hit_valid) return;
+    if (g_hit_body_id > 0u && g_hit_body_id < VF_BODY_MAX && g_bodies.used[g_hit_body_id]) {
+        uint16_t bcell = get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
+        uint16_t bblk  = VF_CELL_ID(bcell);
+        if (bblk == VF_ST_AIR) return;
+        if (rs_kind_for_block(bblk) == VF_RS_KIND_ANCHOR && g_bodies.block_count[g_hit_body_id] > 1u) {
+            return; /* Protect ship anchor while hull blocks still exist */
+        }
+        set_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z, VF_ST_AIR);
+        vf_body_recompute_bounds_mass(g_hit_body_id);
+        if (g_bodies.block_count[g_hit_body_id] == 0u) {
+            g_bodies.used[g_hit_body_id] = 0u;
+            g_bodies.flags[g_hit_body_id] = 0u;
+        }
+        return;
+    }
+    uint16_t raw_cell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+    uint16_t blk = VF_CELL_ID(raw_cell);
+    if (blk != 0u && blk == g_flora_tallgrass_id) {
+        int32_t py_other = (VF_CELL_META(raw_cell) & 1u) ? (g_hit_y - 1) : (g_hit_y + 1);
+        if (VF_CELL_ID(get_block_world(g_hit_x, py_other, g_hit_z)) == g_flora_tallgrass_id) {
+            set_block_world(g_hit_x, py_other, g_hit_z, VF_ST_AIR);
+        }
+    }
+    uint8_t drop_shulker_bag = 0u;
+
+    /* Clean up container pool entry before clearing voxel */
+    uint16_t cid = vf_cont_hash_find(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z));
+    if (cid < VF_CONT_MAX) {
+        vf_container_t *c = &g_cont.hdrs[cid];
+        uint16_t pid = c->partner_id;
+        vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, cid);
+        if (c->type == VF_CONT_SHULKER) {
+            if (sl && c->non_empty_mask != 0u) {
+                drop_shulker_bag = vf_shulker_bag_alloc(&g_cont);
+                if (drop_shulker_bag != 0u) {
+                    memcpy(g_cont.shulker_bags[drop_shulker_bag].slots, sl, 27u * sizeof(vf_inv_slot_t));
+                }
+            }
+        } else if (sl) {
+            /* Spill container contents as physics items */
+            for (uint32_t i = 0u; i < c->slot_count; ++i) {
+                if (sl[i].item_id == 0u || sl[i].count == 0u) continue;
+                uint16_t dtex = g_block_defs[sl[i].item_id].tex_faces[0];
+                uint32_t hh = ((uint32_t)g_hit_x * 73856093u ^ (uint32_t)i * 2654435761u ^ (uint32_t)g_world_tick);
+                float sx = ((float)(hh & 255u) / 255.0f - 0.5f) * 3.0f;
+                float sz = ((float)((hh >> 8) & 255u) / 255.0f - 0.5f) * 3.0f;
+                uint32_t ib = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, dtex,
+                                               (float)g_hit_x + 0.5f, (float)g_hit_y + 0.35f, (float)g_hit_z + 0.5f,
+                                               sx, 3.2f, sz,
+                                               0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+                if (ib != UINT32_MAX) {
+                    g_phys.tiles[ib >> 3u].item_id[ib & 7u]    = sl[i].item_id;
+                    g_phys.tiles[ib >> 3u].item_count[ib & 7u] = is_aux_flagged_item(sl[i].item_id) ? sl[i].flags : sl[i].count;
+                    g_phys.tiles[ib >> 3u].rest_timer[ib & 7u] = 0.25f;
+                }
+            }
+        }
+        int32_t pwx = 0, pwy = 0, pwz = 0;
+        if (pid != VF_CONT_NONE && pid < VF_CONT_MAX) {
+            pwx = g_cont.wx[pid]; pwy = g_cont.wy[pid]; pwz = g_cont.wz[pid];
+        }
+        vf_cont_free(&g_cont, cid);
+        if (pid != VF_CONT_NONE) {
+            int32_t ps = find_slot(pwx >> 4, pwy >> 4, pwz >> 4);
+            if (ps >= 0) g_secs[ps].dirty_mesh = 1;
+        }
+        cont_wake_nearby_hoppers(g_hit_x, g_hit_y, g_hit_z);
+    }
+
+    chest_cancel_anim_at(g_hit_x, g_hit_y, g_hit_z);
+    set_block_world(g_hit_x, g_hit_y, g_hit_z, VF_ST_AIR);
+    if (blk != VF_ST_AIR && blk < g_block_def_count) {
+        vf_inv_slot_t *held = &g_inv[g_selected];
+        uint8_t req_ore = (uint8_t)(g_block_harvest[blk] & (VF_HARV_REQ_IRON | VF_HARV_REQ_SILVER));
+        uint8_t t_ore_mask = 0u;
+        if (held->count > 0u && is_alloy_tool_item(held->item_id) && held->flags > 0u && g_tool_pool.used[held->flags]) {
+            t_ore_mask = g_tool_pool.ore_mask[held->flags];
+            if (!g_creative_mode) {
+                uint8_t tid = held->flags;
+                if (g_tool_pool.durability[tid] > 1u) {
+                    g_tool_pool.durability[tid]--;
+                } else {
+                    tool_pool_free_id(tid);
+                    held->item_id = VF_ST_AIR;
+                    held->count   = 0u;
+                    held->flags   = 0u;
+                }
+            }
+        }
+        int allow_drop = g_creative_mode || ((t_ore_mask & req_ore) == req_ore);
+        if (allow_drop) {
+            const vf_block_def_t *def = &g_block_defs[blk];
+            uint16_t drop_id = def->drop_item_id;
+            if (held->count > 0u && held->item_id == g_tool_shears_id && (g_block_harvest[blk] & VF_HARV_SHEARS)) {
+                drop_id = (def->base_block_id != 0u && def->base_block_id < g_block_def_count) ? def->base_block_id : blk;
+            }
+            if (drop_id == 0u || drop_id >= g_block_def_count) {
+                drop_id = (def->base_block_id != 0u && def->base_block_id < g_block_def_count) ? def->base_block_id : blk;
+            }
+            uint16_t tex = g_block_defs[drop_id].tex_faces[0];
+            uint32_t h = ((uint32_t)g_hit_x * 73856093u ^ (uint32_t)g_hit_y * 19349663u ^ (uint32_t)g_hit_z * 83492791u) ^ ((uint32_t)g_world_tick * 2654435761u);
+            float rx = ((float)((h & 255u)) / 255.0f - 0.5f) * 2.2f;
+            float rz = ((float)(((h >> 8) & 255u)) / 255.0f - 0.5f) * 2.2f;
+            uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex,
+                                            (float)g_hit_x + 0.5f, (float)g_hit_y + 0.25f, (float)g_hit_z + 0.5f,
+                                            rx, 3.4f, rz,
+                                            0.20f, 0.40f, 5.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+            if (bid != UINT32_MAX) {
+                g_phys.tiles[bid >> 3u].item_id[bid & 7u] = drop_id;
+                g_phys.tiles[bid >> 3u].item_count[bid & 7u] = is_shulker_block(drop_id) ? drop_shulker_bag : 1u;
+                g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.20f;
+            }
+        }
+    }
+}
+
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_init.c">
+#include "vf_app_internal.h"
+
+/* Layer-5 (vf_app) hook wiring + top-level engine initialization */
+static void hook_on_block_changed(uint16_t body_id, int32_t x, int32_t y, int32_t z, uint16_t cell) {
+    rs_sync_block_at_body(body_id, x, y, z, cell);
+}
+
+static void hook_free_punch_card(uint8_t card_id) {
+    vf_bb_card_free(&g_bb_cards, card_id);
+}
+
+static void hook_on_body_block_changed(uint16_t body_id, int32_t lx, int32_t ly, int32_t lz,
+                                       uint16_t old_cell, uint16_t new_cell) {
+    vf_body_recompute_bounds(body_id, lx, ly, lz, old_cell, new_cell);
+}
+
+static void hook_spawn_dropped_item(uint16_t item_id, uint16_t tex_layer,
+                                    uint8_t set_item_id, uint8_t set_item_count, uint8_t item_count,
+                                    float px, float py, float pz,
+                                    float vx, float vy, float vz,
+                                    float hw, float h, float mass, float bounce, float fric,
+                                    float rest_timer, uint32_t drop_flags) {
+    uint32_t pf = 0u;
+    if (drop_flags & VF_DROP_F_GRAVITY)      pf |= VF_PHYS_FLAG_GRAVITY;
+    if (drop_flags & VF_DROP_F_BAKE_ON_REST) pf |= VF_PHYS_FLAG_BAKE_ON_REST;
+    uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, tex_layer,
+                                    px, py, pz, vx, vy, vz,
+                                    hw, h, mass, bounce, fric, 50.0f, -1.0f, pf);
+    if (bid != UINT32_MAX) {
+        if (set_item_id)    g_phys.tiles[bid >> 3u].item_id[bid & 7u]    = item_id;
+        if (set_item_count) g_phys.tiles[bid >> 3u].item_count[bid & 7u] = item_count;
+        g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = rest_timer;
+    }
+}
+
+static void hook_get_player_pos(float out3[3]) {
+    out3[0] = g_phys.tiles[0].px[0];
+    out3[1] = g_phys.tiles[0].py[0];
+    out3[2] = g_phys.tiles[0].pz[0];
+}
+
+static void hook_get_cam_eye(float out3[3]) {
+    get_cam_eye(out3);
+}
+
+static void hook_on_hinge_detach(uint16_t rs_node_id) {
+    vf_body_detach_hinge_node(rs_node_id);
+}
+
+static void hook_on_hinge_attach(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
+                                 uint8_t meta_dir, uint16_t rs_node_id) {
+    (void)vf_body_attach_hinge(body_id, wx, wy, wz, meta_dir, rs_node_id);
+}
+
+static int hook_is_vk_active(void) {
+    return vf_vk_is_active();
+}
+
+static void hook_upload_sprite_rgba(uint32_t layer, const uint8_t *rgba, uint32_t w, uint32_t h) {
+    vf_vk_upload_sprite_rgba(layer, rgba, w, h);
+}
+
+static void hook_upload_ui_icon(uint32_t layer, const uint8_t *rgba16) {
+    vf_ui_upload_icon_tex(layer, rgba16);
+}
+
+static void hook_upload_tex_meta(const uint32_t *meta, uint32_t count) {
+    vf_vk_upload_tex_meta(meta, count);
+}
+
+void vf_app_register_hooks(void) {
+    g_vf_hooks.on_block_changed      = hook_on_block_changed;
+    g_vf_hooks.free_punch_card       = hook_free_punch_card;
+    g_vf_hooks.on_body_block_changed = hook_on_body_block_changed;
+    g_vf_hooks.spawn_dropped_item    = hook_spawn_dropped_item;
+    g_vf_hooks.get_player_pos        = hook_get_player_pos;
+    g_vf_hooks.get_cam_eye           = hook_get_cam_eye;
+    g_vf_hooks.on_hinge_detach       = hook_on_hinge_detach;
+    g_vf_hooks.on_hinge_attach       = hook_on_hinge_attach;
+    g_vf_hooks.is_vk_active          = hook_is_vk_active;
+    g_vf_hooks.upload_sprite_rgba    = hook_upload_sprite_rgba;
+    g_vf_hooks.upload_ui_icon        = hook_upload_ui_icon;
+    g_vf_hooks.upload_tex_meta       = hook_upload_tex_meta;
+}
+
+#if defined(__GNUC__)
+__attribute__((constructor))
+static void vf_app_auto_register_hooks(void) {
+    vf_app_register_hooks();
+}
+#endif
+
+void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, const char *save_path) {
+    vf_app_register_hooks();
+    if (save_path && save_path[0]) {
+        snprintf(g_save_path, sizeof(g_save_path), "%s", save_path);
+    }
+    if (vf_vk_is_active()) {
+        if (vf_vk_world_init(16u, 2048u) == 0 && dirt_tex == 0u && cobble_tex == 0u && stone_tex == 0u) {
+            upload_procedural_block(0u, 128, 128, 132, 16);
+            upload_procedural_block(1u, 134, 96, 67, 16);
+            upload_procedural_block(2u, 114, 114, 118, 22);
+            g_tex[VF_ST_STONE]  = 0;
+            g_tex[VF_ST_DIRT]   = 1;
+            g_tex[VF_ST_COBBLE] = 2;
+        } else {
+            g_tex[VF_ST_DIRT]   = dirt_tex;
+            g_tex[VF_ST_COBBLE] = cobble_tex;
+            g_tex[VF_ST_STONE]  = stone_tex;
+        }
+    } else {
+        g_tex[VF_ST_DIRT]   = dirt_tex;
+        g_tex[VF_ST_COBBLE] = cobble_tex;
+        g_tex[VF_ST_STONE]  = stone_tex;
+    }
+
+    if (g_inited) return;
+    g_secs = (stone_sec_t *)calloc(STONE_MAX_SECTIONS, sizeof(stone_sec_t));
+    g_hash = (int32_t *)malloc(STONE_HASH_CAP * sizeof(int32_t));
+    g_cmds = (vf_draw_indirect_cmd_t *)malloc(STONE_MAX_SECTIONS * sizeof(vf_draw_indirect_cmd_t));
+    for (uint32_t i = 0; i < STONE_HASH_CAP; ++i) g_hash[i] = -1;
+    g_sec_cnt = 0;
+    g_face_cursor = 0;
+    g_accum = 0.0f;
+
+    memset(g_dmg_hp, 0, sizeof(g_dmg_hp));
+    vf_cont_pool_init(&g_cont);
+    vf_rs_init(&g_rs);
+    vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
+    vf_body_init();
+    g_open_drum = -1;
+    g_seated_helm_nid = VF_RS_NONE;
+    g_helm_lmb = 0u; g_helm_rmb_ticks = 0u;
+    vf_subspace_aero_init(); vf_subspace_coupler_init();
+    g_bb_tex_uploaded = 0;
+    memset(g_chest_anims, 0, sizeof(g_chest_anims));
+    vf_fp_init(&g_footprints);
+    vf_sapling_heap_init(&g_sapling_heap);
+    g_flora_sec_cursor = 0u;
+    vf_world_init_defs();
+    vf_stone_sync_tex_meta();
+    if (!g_dag) g_dag = vf_dag_create(0u);
+    if (!g_mesh_arena_ready) {
+        if (vf_arena_init(&g_mesh_arena, 16u * 1024u * 1024u) == 0) {
+            g_mesh_arena_ready = 1;
+        }
+    }
+    if (!g_worker_mesh_scratch) {
+        g_worker_mesh_scratch = (vf_solid_face_t *)calloc(
+            (size_t)VF_DAG_MAX_WORKERS * 24576u, sizeof(vf_solid_face_t));
+    }
+    vf_phys_init(&g_phys);
+    vf_phys_set_box_collider(&g_phys, world_box_collides_shape);
+    /* Body 0 = Player (walk mode with gravity by default, V toggles fly) */
+    vf_phys_spawn(&g_phys, VF_BODY_PLAYER, 0u,
+                  0.5f, 2.0f, 0.5f, 0.0f, 0.0f, 0.0f,
+                  0.28f, 1.80f, 70.0f, 0.22f, 100.0f, VF_PHYS_FLAG_GRAVITY);
+
+    memset(g_inv, 0, sizeof(g_inv));
+    g_inv[0] = (vf_inv_slot_t){ VF_ST_DIRT,   64, 0 };
+    g_inv[1] = (vf_inv_slot_t){ VF_ST_COBBLE, 64, 0 };
+    g_inv[2] = (vf_inv_slot_t){ VF_ST_STONE,  64, 0 };
+    g_inv[3] = (vf_inv_slot_t){ VF_ST_SAND,   64, 0 };
+    g_inv[4] = (vf_inv_slot_t){ VF_ST_TORCH,  64, 0 };
+    g_inv_cursor = (vf_inv_slot_t){ 0, 0, 0 };
+    g_inited = 1;
+    load_world_file();
+    vf_cmd_init();
+}
+
+
+
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_load.c">
+#include "vf_app_internal.h"
+
+void load_world_file(void) {
+    FILE *f = fopen(g_save_path, "rb");
+    if (!f) return;
+    uint32_t hdr[2] = { 0, 0 };
+    if (fread(hdr, sizeof(uint32_t), 2u, f) != 2u) { fclose(f); return; }
+
+    if (hdr[0] == VF_SAVE_MAGIC_V3) {
+        uint16_t rle[8192];
+        uint16_t remap[VF_CONT_MAX];
+        for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) remap[i] = VF_CONT_NONE;
+        int has_rdst = 0;
+        int has_babb = 0;
+        uint32_t thdr[2];
+        while (fread(thdr, sizeof(uint32_t), 2u, f) == 2u) {
+            uint32_t tag = thdr[0], len = thdr[1];
+            long next_pos = ftell(f) + (long)len;
+            if (tag == VF_TAG_END) break;
+            if (tag == VF_TAG_PLYR && len >= sizeof(vf_save_plyr_chunk_t)) {
+                vf_save_plyr_chunk_t plyr;
+                if (fread(&plyr, sizeof(plyr), 1u, f) == 1u) {
+                    g_phys.tiles[0].px[0] = plyr.px;
+                    g_phys.tiles[0].py[0] = plyr.py;
+                    g_phys.tiles[0].pz[0] = plyr.pz;
+                    if (plyr.sel32 >= 0 && plyr.sel32 < 9) g_selected = plyr.sel32;
+                    memcpy(g_inv, plyr.inv, sizeof(g_inv));
+                }
+            } else if (tag == VF_TAG_SECS && len >= sizeof(uint32_t)) {
+                uint32_t mod_cnt = 0u;
+                if (fread(&mod_cnt, sizeof(uint32_t), 1u, f) == 1u) {
+                    for (uint32_t i = 0u; i < mod_cnt; ++i) {
+                        int32_t coords[3];
+                        uint32_t rle_pairs = 0u;
+                        if (fread(coords, sizeof(int32_t), 3u, f) != 3u) break;
+                        if (fread(&rle_pairs, sizeof(uint32_t), 1u, f) != 1u || rle_pairs > 4096u) break;
+                        if (fread(rle, sizeof(uint16_t), rle_pairs * 2u, f) != rle_pairs * 2u) break;
+                        int32_t s = get_or_alloc_slot(coords[0], coords[1], coords[2]);
+                        if (s < 0) continue;
+                        int32_t bx0 = coords[0] * 16, by0 = coords[1] * 16, bz0 = coords[2] * 16;
+                        uint32_t pos = 0u;
+                        for (uint32_t p = 0u; p < rle_pairs && pos < 4096u; ++p) {
+                            uint16_t run = rle[p * 2u + 0u], val = rle[p * 2u + 1u];
+                            int need_rs = (val != 0u && rs_kind_for_block(VF_CELL_ID(val)) != VF_RS_KIND_NONE);
+                            for (uint16_t k = 0u; k < run && pos < 4096u; ++k) {
+                                uint32_t lx = pos & 15u, ly = (pos >> 8u) & 15u, lz = (pos >> 4u) & 15u;
+                                sec_write_blk(&g_secs[s], lx, ly, lz, val);
+                                if (need_rs) {
+                                    rs_sync_block_at(bx0 + (int32_t)lx, by0 + (int32_t)ly, bz0 + (int32_t)lz, val);
+                                }
+                                pos++;
+                            }
+                        }
+                        g_secs[s].modified = 1;
+                        g_secs[s].dirty_mesh = 1;
+                    }
+                }
+            } else if (tag == VF_TAG_CONT && len >= sizeof(uint32_t)) {
+                uint32_t cnt = 0u;
+                if (fread(&cnt, sizeof(uint32_t), 1u, f) == 1u) {
+                    uint16_t saved_partners[VF_CONT_MAX];
+                    for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) saved_partners[i] = VF_CONT_NONE;
+                    for (uint32_t i = 0u; i < cnt; ++i) {
+                        vf_save_cont_rec_t rec;
+                        if (fread(&rec, sizeof(rec), 1u, f) != 1u) break;
+                        uint16_t nid = vf_cont_alloc(&g_cont, pack_blk_key(rec.wx, rec.wy, rec.wz),
+                                                     rec.wx, rec.wy, rec.wz, rec.type, rec.slot_count,
+                                                     rec.flags & VF_CONT_F_FACING_MASK);
+                        if (nid < VF_CONT_MAX) {
+                            g_cont.hdrs[nid].flags = (uint8_t)(rec.flags | VF_CONT_F_USED);
+                            g_cont.hdrs[nid].u.furn.burn     = rec.burn;
+                            g_cont.hdrs[nid].u.furn.burn_max = rec.burn_max;
+                            g_cont.hdrs[nid].u.furn.cook     = rec.cook;
+                            if (rec.type == VF_CONT_HOPPER) g_cont.hdrs[nid].u.hop.cooldown = rec.cooldown;
+                            vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, nid);
+                            if (sl && rec.slot_count > 0u) {
+                                if (fread(sl, sizeof(vf_inv_slot_t), rec.slot_count, f) != rec.slot_count) break;
+                            }
+                            if (rec.old_id < VF_CONT_MAX) remap[rec.old_id] = nid;
+                            saved_partners[nid] = rec.partner_id;
+                            vf_cont_rebuild_masks(&g_cont, nid);
+                            vf_cont_wake(&g_cont, nid);
+                        } else if (rec.slot_count > 0u) {
+                            fseek(f, (long)(rec.slot_count * sizeof(vf_inv_slot_t)), SEEK_CUR);
+                        }
+                    }
+                    /* Remap double-chest partner_id via old_id -> new_id table */
+                    for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) {
+                        if (!(g_cont.hdrs[i].flags & VF_CONT_F_USED)) continue;
+                        uint16_t old_p = saved_partners[i];
+                        if (old_p < VF_CONT_MAX && remap[old_p] != VF_CONT_NONE) {
+                            g_cont.hdrs[i].partner_id = remap[old_p];
+                        }
+                    }
+                }
+            } else if (tag == VF_TAG_ENDR && len >= sizeof(g_cont.ender_inv)) {
+                if (fread(g_cont.ender_inv, sizeof(g_cont.ender_inv), 1u, f) != 1u) { /* ignore */ }
+            } else if (tag == VF_TAG_SHLK && len >= sizeof(uint32_t)) {
+                uint32_t bcnt = 0u;
+                if (fread(&bcnt, sizeof(uint32_t), 1u, f) == 1u) {
+                    for (uint32_t i = 0u; i < bcnt; ++i) {
+                        uint8_t bid8 = 0u;
+                        if (fread(&bid8, 1u, 1u, f) != 1u) break;
+                        vf_inv_slot_t tmp[27];
+                        if (fread(tmp, sizeof(vf_inv_slot_t), 27u, f) != 27u) break;
+                        if (bid8 > 0u) {
+                            g_cont.shulker_bags[bid8].used = 1u;
+                            memcpy(g_cont.shulker_bags[bid8].slots, tmp, sizeof(tmp));
+                        }
+                    }
+                }
+            } else if (tag == VF_TAG_RDST && len >= sizeof(uint32_t)) {
+                uint32_t rcnt = 0u;
+                if (fread(&rcnt, sizeof(uint32_t), 1u, f) == 1u) {
+                    has_rdst = 1;
+                    for (uint32_t i = 0u; i < rcnt; ++i) {
+                        vf_save_rdst_rec_t rec;
+                        if (fread(&rec, sizeof(rec), 1u, f) != 1u) break;
+                        uint16_t nid = vf_rs_find(&g_rs, 0u, rec.wx, rec.wy, rec.wz);
+                        if (nid == VF_RS_NONE) {
+                            nid = vf_rs_set_node(&g_rs, 0u, rec.wx, rec.wy, rec.wz, rec.kind, rec.facing, rec.param);
+                        }
+                        if (nid != VF_RS_NONE) {
+                            g_rs.kind[nid]         = rec.kind;
+                            g_rs.facing[nid]       = rec.facing;
+                            g_rs.param[nid]        = rec.param;
+                            g_rs.state[nid]        = rec.state;
+                            g_rs.prev_state[nid]   = rec.state;
+                            g_rs.net_val[nid]      = rec.state;
+                            g_rs.pending_val[nid]  = rec.state;
+                            g_rs.visual_power[nid] = rec.state;
+                            g_rs.conn_mask[nid]    = rec.conn_mask;
+                            g_rs.mirror[nid]       = rec.mirror;
+                            g_rs.prev_clk[nid]     = rec.prev_clk;
+                            g_rs.drum_id[nid]      = rec.drum_id;
+                            if (rec.kind == VF_RS_KIND_LEVER) {
+                                g_rs.ext_input[nid] = rec.state ? 15u : 0u;
+                            } else if (rec.kind == VF_RS_KIND_IMU) {
+                                g_rs.ext_input[nid] = rec.state;
+                            } else if (rec.kind == VF_RS_KIND_DRUM && rec.drum_id < VF_BB_MAX_DRUMS) {
+                                g_rs.port_slot[nid] = rec.drum_id;
+                            } else if (rec.kind == VF_RS_KIND_HELM) {
+                                (void)vf_rs_helm_alloc_slot(&g_rs, nid);
+                            }
+                        }
+                    }
+                    g_rs.dirty_graph = 1u;
+                    vf_subspace_aero_init(); vf_subspace_coupler_init();
+                }
+            } else if (tag == VF_TAG_BABB && len >= sizeof(g_bb_cards) + sizeof(g_bb_drums)) {
+                if (fread(&g_bb_cards, sizeof(g_bb_cards), 1u, f) == 1u &&
+                    fread(&g_bb_drums, sizeof(g_bb_drums), 1u, f) == 1u) {
+                    has_babb = 1;
+                }
+            } else if (tag == VF_TAG_FLUD && len >= sizeof(uint32_t)) {
+                uint32_t flud_secs = 0u;
+                uint16_t frle[4096];
+                if (fread(&flud_secs, sizeof(uint32_t), 1u, f) == 1u) {
+                    for (uint32_t i = 0u; i < flud_secs; ++i) {
+                        int32_t coords[3];
+                        uint32_t pairs = 0u;
+                        if (fread(coords, sizeof(int32_t), 3u, f) != 3u) break;
+                        if (fread(&pairs, sizeof(uint32_t), 1u, f) != 1u || pairs > 4096u) break;
+                        if (fread(frle, sizeof(uint16_t), pairs, f) != pairs) break;
+                        int32_t s = get_or_alloc_slot(coords[0], coords[1], coords[2]);
+                        if (s < 0) continue;
+                        stone_sec_t *sec = &g_secs[s];
+                        if (!sec->fluid_lvl) sec->fluid_lvl = (uint8_t *)calloc(4096u, 1u);
+                        if (!sec->fluid_lvl) continue;
+                        sec->lava_count = 0u;
+                        sec->lava_sum_x = 0u;
+                        sec->lava_sum_y = 0u;
+                        sec->lava_sum_z = 0u;
+                        int32_t bx0 = coords[0] * 16, by0 = coords[1] * 16, bz0 = coords[2] * 16;
+                        uint32_t pos = 0u;
+                        for (uint32_t p = 0u; p < pairs && pos < 4096u; ++p) {
+                            uint32_t run = (uint32_t)(frle[p] >> 8u);
+                            uint8_t  val = (uint8_t)(frle[p] & 0xFFu);
+                            for (uint32_t k = 0u; k < run && pos < 4096u; ++k) {
+                                sec->fluid_lvl[pos] = val;
+                                if (val != 0u) {
+                                    uint32_t lx = pos & 15u, lz = (pos >> 4u) & 15u, ly = (pos >> 8u) & 15u;
+                                    if (VF_FLUID_TYPE(val) == VF_FLUID_LAVA) {
+                                        sec->lava_count++;
+                                        sec->lava_sum_x += lx;
+                                        sec->lava_sum_y += ly;
+                                        sec->lava_sum_z += lz;
+                                    }
+                                    wake_fluid_voxel(bx0 + (int32_t)lx, by0 + (int32_t)ly, bz0 + (int32_t)lz, 0);
+                                }
+                                pos++;
+                            }
+                        }
+                        sec->modified   = 1;
+                        sec->dirty_mesh = 1;
+                    }
+                }
+            } else if (tag == VF_TAG_TOOL && len >= sizeof(g_tool_pool)) {
+                if (fread(&g_tool_pool, sizeof(g_tool_pool), 1u, f) == 1u) {
+                    if (len >= sizeof(g_tool_pool) + 4u) {
+                        uint32_t next_alloc32 = 1u;
+                        if (fread(&next_alloc32, sizeof(uint32_t), 1u, f) == 1u &&
+                            next_alloc32 >= 1u && next_alloc32 < VF_TOOL_POOL_CAP) {
+                            g_tool_next_alloc = (uint8_t)next_alloc32;
+                        }
+                    }
+                    resynth_all_tool_icons();
+                }
+            }
+            /* Forward-compatible seek: cleanly skips any unknown future chunk or trailing bytes */
+            fseek(f, next_pos, SEEK_SET);
+        }
+        /* Flush any phantom observer pulses queued during block-by-block SECS load */
+        for (uint32_t s = 0u; s < VF_RS_WHEEL_SLOTS; ++s) g_rs.wheel_head[s] = -1;
+        for (uint32_t e = 0u; e + 1u < VF_RS_MAX_EVENTS; ++e) g_rs.events[e].next = (int16_t)(e + 1u);
+        g_rs.events[VF_RS_MAX_EVENTS - 1u].next = -1;
+        g_rs.ev_free_head = 0;
+        /* Post-load sync: relink Babbage drums to restored Redstone node IDs & latched outputs */
+        if (has_babb) {
+            for (uint32_t d = 0u; d < VF_BB_MAX_DRUMS; ++d) {
+                if (g_bb_drums.used[d]) {
+                    memcpy(g_rs.port_out[d], g_bb_drums.out_port[d], VF_BB_PORT_STRIDE);
+                }
+            }
+            if (has_rdst) {
+                for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+                    if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_DRUM && g_rs.drum_id[i] < VF_BB_MAX_DRUMS) {
+                        uint8_t d = g_rs.drum_id[i];
+                        g_bb_drums.node_id[d] = (uint16_t)i;
+                        g_rs.port_slot[i] = d;
+                        uint8_t best_out = 0u;
+                        for (int p = 0; p < 6; ++p) {
+                            if (g_bb_drums.out_port[d][p] > best_out) best_out = g_bb_drums.out_port[d][p];
+                        }
+                        g_rs.net_val[i]      = best_out;
+                        g_rs.pending_val[i]  = best_out;
+                        g_rs.state[i]        = best_out;
+                        g_rs.visual_power[i] = best_out;
+                    }
+                }
+            }
+            g_rs.dirty_graph = 1u;
+        }
+        fclose(f);
+        return;
+    }
+
+    if (hdr[0] != STONE_SAVE_MAGIC && hdr[0] != STONE_SAVE_MAGIC_V1) {
+        fclose(f);
+        return;
+    }
+    float px = 0, py = 2, pz = 0;
+    if (fread(&px, sizeof(float), 1, f) == 1 &&
+        fread(&py, sizeof(float), 1, f) == 1 &&
+        fread(&pz, sizeof(float), 1, f) == 1) {
+        g_phys.tiles[0].px[0] = px;
+        g_phys.tiles[0].py[0] = py;
+        g_phys.tiles[0].pz[0] = pz;
+    }
+    if (hdr[0] == STONE_SAVE_MAGIC) {
+        int32_t sel32 = 0;
+        if (fread(&sel32, sizeof(int32_t), 1, f) == 1 && sel32 >= 0 && sel32 < 9) g_selected = sel32;
+        if (fread(g_inv, sizeof(g_inv), 1, f) != 1) { /* keep defaults on short read */ }
+    }
+
+    uint16_t rle[8192];
+    uint32_t mod_cnt = hdr[1];
+    for (uint32_t i = 0; i < mod_cnt; ++i) {
+        int32_t coords[3];
+        uint32_t rle_pairs = 0;
+        if (fread(coords, sizeof(int32_t), 3, f) != 3) break;
+        if (fread(&rle_pairs, sizeof(uint32_t), 1, f) != 1 || rle_pairs > 4096u) break;
+        if (fread(rle, sizeof(uint16_t), rle_pairs * 2u, f) != rle_pairs * 2u) break;
+
+        int32_t s = get_or_alloc_slot(coords[0], coords[1], coords[2]);
+        if (s < 0) continue;
+        int32_t bx0 = coords[0] * 16, by0 = coords[1] * 16, bz0 = coords[2] * 16;
+        uint32_t pos = 0;
+        for (uint32_t p = 0; p < rle_pairs && pos < 4096u; ++p) {
+            uint16_t run = rle[p * 2u + 0u];
+            uint16_t val = rle[p * 2u + 1u];
+            int need_rs = (val != 0u && rs_kind_for_block(VF_CELL_ID(val)) != VF_RS_KIND_NONE);
+            for (uint16_t k = 0; k < run && pos < 4096u; ++k) {
+                uint32_t x = pos & 15u, z = (pos >> 4u) & 15u, y = (pos >> 8u) & 15u;
+                sec_write_blk(&g_secs[s], x, y, z, val);
+                if (need_rs) {
+                    rs_sync_block_at(bx0 + (int32_t)x, by0 + (int32_t)y, bz0 + (int32_t)z, val);
+                }
+                pos++;
+            }
+        }
+        g_secs[s].modified   = 1;
+        g_secs[s].dirty_mesh = 1;
+    }
+    fclose(f);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_place.c">
+#include "vf_app_internal.h"
+
+void vf_stone_place(void) {
+    if (vf_app_try_use_rmb()) return;
+
+    vf_inv_slot_t *act = &g_inv[g_selected];
+    uint16_t place_blk = act->item_id;
+    const vf_block_def_t *pdef = &g_block_defs[place_blk];
+
+    /* 8D-3: Direct placement onto an active body (body_id > 0) */
+    if (g_hit_body_id > 0u && g_hit_body_id < VF_BODY_MAX && g_bodies.used[g_hit_body_id]) {
+        int32_t bpx = g_hit_x + g_hit_nx, bpy = g_hit_y + g_hit_ny, bpz = g_hit_z + g_hit_nz;
+        if (VF_CELL_ID(get_block_body(g_hit_body_id, bpx, bpy, bpz)) != VF_ST_AIR) return;
+        uint8_t meta = 0u;
+        if (pdef->category == VF_CAT_REDSTONE) {
+            float yr = g_last_yaw * 0.0174532925f;
+            float lx = -sinf(yr), lz = cosf(yr);
+            meta = (fabsf(lz) >= fabsf(lx)) ? ((lz < 0.0f) ? 0u : 1u) : ((lx >= 0.0f) ? 2u : 3u);
+            uint8_t rk = rs_kind_for_block(place_blk);
+            if (rk == VF_RS_KIND_OBSERVER) {
+                if (g_last_pitch > 55.0f) meta = 5u;
+                else if (g_last_pitch < -55.0f) meta = 4u;
+            }
+        }
+        set_block_body(g_hit_body_id, bpx, bpy, bpz, VF_CELL_PACK(place_blk, meta));
+        vf_body_recompute_bounds_mass(g_hit_body_id);
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+
+    /* 2. Slab-on-slab merge into full cube */
+    if (pdef->category == VF_CAT_SHAPE && pdef->orient_mode == VF_SHAPE_SLAB && pdef->next_state_id != 0u) {
+        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        if (VF_CELL_ID(hcell) == place_blk) {
+            uint8_t htop = VF_CELL_META(hcell) & 1u;
+            if ((g_hit_ny == 1 && !htop) || (g_hit_ny == -1 && htop)) {
+                set_block_world(g_hit_x, g_hit_y, g_hit_z, pdef->next_state_id);
+                if (!g_creative_mode) {
+                    act->count--;
+                    if (act->count == 0) act->item_id = VF_ST_AIR;
+                }
+                return;
+            }
+        }
+    }
+
+    int32_t px = g_hit_x + g_hit_nx, py = g_hit_y + g_hit_ny, pz = g_hit_z + g_hit_nz;
+    float p_x = g_phys.tiles[0].px[0], p_y = g_phys.tiles[0].py[0], p_z = g_phys.tiles[0].pz[0];
+
+    /* 3. Compute 4-bit shape metadata for 3/20 SHAPE blocks */
+    uint8_t shape_meta = 0u;
+    if (pdef->category == VF_CAT_SHAPE) {
+        float yr = g_last_yaw * 0.0174532925f;
+        float lx = -sinf(yr), lz = cosf(yr);
+        uint8_t facing = (fabsf(lz) >= fabsf(lx)) ? ((lz >= 0.0f) ? 0u : 1u) : ((lx >= 0.0f) ? 2u : 3u);
+        int top = (g_hit_ny == -1) || (g_hit_ny == 0 && g_hit_fy >= 0.5f);
+        uint8_t sk = pdef->orient_mode;
+        if (sk == VF_SHAPE_SLAB)          shape_meta = top ? 1u : 0u;
+        else if (sk == VF_SHAPE_STAIRS)   shape_meta = (uint8_t)(facing | (top ? 4u : 0u));
+        else if (sk == VF_SHAPE_TRAPDOOR) shape_meta = (uint8_t)(facing | (top ? 8u : 0u));
+
+        /* Exact sub-box player AABB overlap test (allows placing carpets/slabs safely near feet) */
+        vf_subbox_t boxes[5];
+        uint32_t nb = vf_shape_get_boxes(sk, shape_meta, 0u, 0u, 1, boxes);
+        for (uint32_t i = 0u; i < nb; ++i) {
+            float bx0 = (float)px + (float)boxes[i].x0 * 0.0625f;
+            float bx1 = (float)px + (float)boxes[i].x1 * 0.0625f;
+            float by0 = (float)py + (float)boxes[i].y0 * 0.0625f;
+            float by1 = (float)py + (float)boxes[i].y1 * 0.0625f;
+            float bz0 = (float)pz + (float)boxes[i].z0 * 0.0625f;
+            float bz1 = (float)pz + (float)boxes[i].z1 * 0.0625f;
+            if (bx1 > p_x - 0.28f && bx0 < p_x + 0.28f &&
+                by1 > p_y + 0.05f && by0 < p_y + 1.78f &&
+                bz1 > p_z - 0.28f && bz0 < p_z + 0.28f) {
+                return;
+            }
+        }
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, shape_meta));
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+
+    /* 3b. 5/20 FLORA placement (non-solid flora skips player AABB block) */
+    if (pdef->category == VF_CAT_FLORA && (pdef->flags & VF_BLK_F_CUSTOM_MODEL)) {
+        uint8_t fmeta = 0u;
+        if (place_blk == g_flora_vine_id) {
+            if (g_hit_nz ==  1)      fmeta = 1u; /* attached to -Z wall */
+            else if (g_hit_nz == -1) fmeta = 2u; /* attached to +Z wall */
+            else if (g_hit_nx ==  1) fmeta = 4u; /* attached to -X wall */
+            else if (g_hit_nx == -1) fmeta = 8u; /* attached to +X wall */
+            else                     fmeta = 1u;
+        }
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, fmeta));
+        if (place_blk == g_flora_tallgrass_id && VF_CELL_ID(get_block_world(px, py + 1, pz)) == VF_ST_AIR) {
+            set_block_world(px, py + 1, pz, VF_CELL_PACK(place_blk, 1u));
+        }
+        if (place_blk == g_flora_oak_sap_id || place_blk == g_flora_birch_sap_id || place_blk == g_flora_spruce_sap_id) {
+            uint32_t sh = ((uint32_t)px * 73856093u) ^ ((uint32_t)py * 19349663u) ^ ((uint32_t)pz * 83492791u) ^ (uint32_t)g_world_tick;
+            uint64_t delay = 1800ULL + (uint64_t)(sh % 2400u); /* 30..70s staggered organic growth */
+            vf_sapling_heap_push(&g_sapling_heap, g_world_tick + delay, px, py, pz, place_blk);
+        }
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+
+    /* 3c. 6/20 LIGHT custom-model placement (torches wall/floor, lanterns hanging/floor, 1..4 candles, campfires) */
+    if (pdef->category == VF_CAT_LIGHT && (pdef->flags & VF_BLK_F_CUSTOM_MODEL)) {
+        uint8_t sk = pdef->orient_mode;
+        if (sk == VF_SHAPE_CANDLE && place_blk == g_light_candle_id) {
+            uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+            if (VF_CELL_ID(hcell) == g_light_candle_id) {
+                uint8_t cur_m = VF_CELL_META(hcell) & 3u;
+                if (cur_m < 3u) {
+                    set_block_world(g_hit_x, g_hit_y, g_hit_z, VF_CELL_PACK(g_light_candle_id, (uint8_t)(cur_m + 1u)));
+                    if (!g_creative_mode) {
+                        act->count--;
+                        if (act->count == 0) act->item_id = VF_ST_AIR;
+                    }
+                    return;
+                }
+            }
+        }
+        uint8_t lmeta = 0u;
+        if (sk == VF_SHAPE_TORCH) {
+            if (g_hit_ny == -1) return; /* Torches cannot hang from ceiling */
+            if (g_hit_nz ==  1)      lmeta = 1u; /* mounted on -Z wall */
+            else if (g_hit_nz == -1) lmeta = 2u; /* mounted on +Z wall */
+            else if (g_hit_nx ==  1) lmeta = 3u; /* mounted on -X wall */
+            else if (g_hit_nx == -1) lmeta = 4u; /* mounted on +X wall */
+            else                     lmeta = 0u; /* floor */
+        } else if (sk == VF_SHAPE_LANTERN) {
+            lmeta = (g_hit_ny == -1) ? 1u : 0u; /* hanging from ceiling or standing on floor */
+        }
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, lmeta));
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+
+    /* 3d. 8A/8B REDSTONE directional placement (facing away from player; non-cube skips player AABB) */
+    if (pdef->category == VF_CAT_REDSTONE) {
+        float yr = g_last_yaw * 0.0174532925f;
+        float lx = -sinf(yr), lz = cosf(yr);
+        /* Facing LUT: 0:N(-Z), 1:S(+Z), 2:E(+X), 3:W(-X), 4:U(+Y), 5:D(-Y) */
+        uint8_t rfacing = (fabsf(lz) >= fabsf(lx)) ? ((lz < 0.0f) ? 0u : 1u) : ((lx >= 0.0f) ? 2u : 3u);
+        uint8_t rk = rs_kind_for_block(place_blk);
+        if (rk == VF_RS_KIND_OBSERVER) {
+            if (g_last_pitch > 55.0f)       rfacing = 5u;
+            else if (g_last_pitch < -55.0f) rfacing = 4u;
+        } else if (rk == VF_RS_KIND_TORCH) {
+            if (g_hit_ny == -1) return;
+            if (g_hit_nz ==  1)      rfacing = 1u;
+            else if (g_hit_nz == -1) rfacing = 2u;
+            else if (g_hit_nx ==  1) rfacing = 3u;
+            else if (g_hit_nx == -1) rfacing = 4u;
+            else                     rfacing = 0u;
+        }
+        int is_cube = (pdef->flags & VF_BLK_F_SOLID) != 0u;
+        if (is_cube) {
+            if (px >= (int32_t)floorf(p_x - 0.28f) && px <= (int32_t)floorf(p_x + 0.28f) &&
+                py >= (int32_t)floorf(p_y)         && py <= (int32_t)floorf(p_y + 1.78f) &&
+                pz >= (int32_t)floorf(p_z - 0.28f) && pz <= (int32_t)floorf(p_z + 0.28f)) {
+                return;
+            }
+        }
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, rfacing));
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+
+    /* Full-cube player AABB overlap check */
+    if (px >= (int32_t)floorf(p_x - 0.28f) && px <= (int32_t)floorf(p_x + 0.28f) &&
+        py >= (int32_t)floorf(p_y)         && py <= (int32_t)floorf(p_y + 1.78f) &&
+        pz >= (int32_t)floorf(p_z - 0.28f) && pz <= (int32_t)floorf(p_z + 0.28f)) {
+        return;
+    }
+    if (pdef->orient_mode == VF_ORIENT_AXIS) {
+        uint16_t base = pdef->base_block_id ? pdef->base_block_id : place_blk;
+        uint16_t off = (g_hit_nx != 0) ? 1u : ((g_hit_nz != 0) ? 2u : 0u);
+        if ((uint32_t)base + off < g_block_def_count) place_blk = (uint16_t)(base + off);
+        pdef = &g_block_defs[place_blk];
+    }
+    if (pdef->flags & VF_BLK_F_FLUID) {
+        uint32_t fty = (place_blk == g_lava_blk_id) ? VF_FLUID_LAVA : VF_FLUID_WATER;
+        set_fluid_world(px, py, pz, VF_FLUID_PACK(fty, 0u, 0u), 0);
+        return;
+    }
+    if (place_blk != 0u && place_blk == g_flora_farmland_id) {
+        uint8_t moist = is_farmland_hydrated(px, py, pz) ? 1u : 0u;
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, moist));
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) act->item_id = VF_ST_AIR;
+        }
+        return;
+    }
+    /* 4/20 CONTAINER placement (facing + slab allocation + double chest pairing + shulker unpack) */
+    if (pdef->category == VF_CAT_CONTAINER) {
+        uint8_t ctype = get_block_cont_type(place_blk);
+        uint8_t scnt  = get_block_cont_slot_count(place_blk);
+        float yr = g_last_yaw * 0.0174532925f;
+        float lx = -sinf(yr), lz = cosf(yr);
+        /* Facing towards player (opposite of look vector) */
+        uint8_t facing = (fabsf(lz) >= fabsf(lx)) ? ((lz >= 0.0f) ? 1u : 0u) : ((lx >= 0.0f) ? 3u : 2u);
+        if (ctype == VF_CONT_BARREL || ctype == VF_CONT_DISPENSER || ctype == VF_CONT_SHULKER) {
+            if (g_last_pitch > 55.0f)       facing = 4u; /* +Y */
+            else if (g_last_pitch < -55.0f) facing = 5u; /* -Y */
+        } else if (ctype == VF_CONT_HOPPER) {
+            /* Hopper points into clicked face: 0:down, 1:+Z, 2:-Z, 3:+X, 4:-X */
+            if (g_hit_ny != 0)      facing = 0u;
+            else if (g_hit_nz == -1) facing = 1u;
+            else if (g_hit_nz ==  1) facing = 2u;
+            else if (g_hit_nx == -1) facing = 3u;
+            else if (g_hit_nx ==  1) facing = 4u;
+            else                     facing = 0u;
+        }
+        uint16_t cid = VF_CONT_NONE;
+        if (scnt > 0u) {
+            cid = vf_cont_alloc(&g_cont, pack_blk_key(px, py, pz), px, py, pz, ctype, scnt, facing);
+            if (cid < VF_CONT_MAX) {
+                /* Unpack Shulker Bag contents into placed Shulker Box */
+                if (ctype == VF_CONT_SHULKER && act->flags != 0u && g_cont.shulker_bags[act->flags].used) {
+                    vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, cid);
+                    if (sl) {
+                        memcpy(sl, g_cont.shulker_bags[act->flags].slots, 27u * sizeof(vf_inv_slot_t));
+                        vf_cont_rebuild_masks(&g_cont, cid);
+                    }
+                    if (!g_creative_mode) {
+                        vf_shulker_bag_free(&g_cont, act->flags);
+                        act->flags = 0u;
+                    }
+                }
+                /* Double Chest pairing (only if neighbor is same-facing unpaired chest) */
+                if (ctype == VF_CONT_CHEST && !g_player_sneaking) {
+                    int32_t sx1 = (facing < 2u) ? 1 : 0, sz1 = (facing < 2u) ? 0 : 1;
+                    int32_t offs[2][2] = { {sx1, sz1}, {-sx1, -sz1} };
+                    for (int k = 0; k < 2; ++k) {
+                        int32_t nx = px + offs[k][0], nz = pz + offs[k][1];
+                        uint16_t nid = vf_cont_hash_find(&g_cont, pack_blk_key(nx, py, nz));
+                        if (nid < VF_CONT_MAX && g_cont.hdrs[nid].type == VF_CONT_CHEST &&
+                            g_cont.hdrs[nid].partner_id == VF_CONT_NONE &&
+                            (g_cont.hdrs[nid].flags & 3u) == (facing & 3u)) {
+                            g_cont.hdrs[cid].partner_id = nid;
+                            g_cont.hdrs[nid].partner_id = cid;
+                            int32_t ns = find_slot(nx >> 4, py >> 4, nz >> 4);
+                            if (ns >= 0) g_secs[ns].dirty_mesh = 1;
+                            break;
+                        }
+                    }
+                }
+                if (ctype == VF_CONT_HOPPER) vf_cont_wake(&g_cont, cid);
+                cont_wake_nearby_hoppers(px, py, pz);
+            }
+        }
+        set_block_world(px, py, pz, VF_CELL_PACK(place_blk, facing));
+        if (!g_creative_mode) {
+            act->count--;
+            if (act->count == 0) { act->item_id = VF_ST_AIR; act->flags = 0u; }
+        }
+        return;
+    }
+    if ((pdef->flags & VF_BLK_F_GRAVITY) && !is_world_solid_1bit(px, py - 1, pz)) {
+        uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, pdef->tex_faces[0],
+                         (float)px + 0.5f, (float)py, (float)pz + 0.5f,
+                         0.0f, -0.2f, 0.0f,
+                         0.48f, 0.96f, 20.0f, 0.05f, 0.9f, 50.0f, -1.0f,
+                         VF_PHYS_FLAG_GRAVITY | VF_PHYS_FLAG_BAKE_ON_REST);
+        if (bid != UINT32_MAX) g_phys.tiles[bid >> 3u].item_id[bid & 7u] = place_blk;
+    } else {
+        set_block_world(px, py, pz, place_blk);
+    }
+    if (!g_creative_mode) {
+        act->count--;
+        if (act->count == 0) act->item_id = VF_ST_AIR;
+    }
+}
+
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_save.c">
+#include "vf_app_internal.h"
+
+void vf_stone_save(void) {
+    if (!g_inited || !g_dirty_disk) return;
+    char tmp_path[528];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", g_save_path);
+    FILE *f = fopen(tmp_path, "wb");
+    if (!f) return;
+
+    uint32_t hdr[2] = { VF_SAVE_MAGIC_V3, 3u };
+    fwrite(hdr, sizeof(uint32_t), 2u, f);
+
+    /* Chunk 1: PLYR */
+    vf_save_plyr_chunk_t plyr;
+    plyr.px = g_phys.tiles[0].px[0];
+    plyr.py = g_phys.tiles[0].py[0];
+    plyr.pz = g_phys.tiles[0].pz[0];
+    plyr.sel32 = (int32_t)g_selected;
+    memcpy(plyr.inv, g_inv, sizeof(g_inv));
+    vf_tlv_write_chunk(f, VF_TAG_PLYR, &plyr, (uint32_t)sizeof(plyr));
+
+    /* Chunk 2: SECS (patch length after streaming RLE sections) */
+    uint32_t mod_cnt = 0u;
+    for (uint32_t i = 0; i < g_sec_cnt; ++i) {
+        if (g_secs[i].modified && g_secs[i].blk_data) mod_cnt++;
+    }
+    uint32_t sec_hdr[2] = { VF_TAG_SECS, 0u };
+    long sec_hdr_pos = ftell(f);
+    fwrite(sec_hdr, sizeof(uint32_t), 2u, f);
+    long sec_body_start = ftell(f);
+    fwrite(&mod_cnt, sizeof(uint32_t), 1u, f);
+    uint16_t rle[8192];
+    for (uint32_t i = 0; i < g_sec_cnt; ++i) {
+        if (!g_secs[i].modified || !g_secs[i].blk_data) continue;
+        int32_t coords[3] = { g_secs[i].sx, g_secs[i].sy, g_secs[i].sz };
+        fwrite(coords, sizeof(int32_t), 3u, f);
+        uint32_t rle_pairs = 0u, pos = 0u;
+        while (pos < 4096u) {
+            uint16_t val = sec_read_blk(&g_secs[i], pos);
+            uint16_t run = 1u;
+            while (pos + run < 4096u && sec_read_blk(&g_secs[i], pos + run) == val && run < 4096u) run++;
+            rle[rle_pairs * 2u + 0u] = run;
+            rle[rle_pairs * 2u + 1u] = val;
+            rle_pairs++;
+            pos += run;
+        }
+        fwrite(&rle_pairs, sizeof(uint32_t), 1u, f);
+        fwrite(rle, sizeof(uint16_t), rle_pairs * 2u, f);
+    }
+    long sec_end = ftell(f);
+    uint32_t sec_len = (uint32_t)(sec_end - sec_body_start);
+    fseek(f, sec_hdr_pos + (long)sizeof(uint32_t), SEEK_SET);
+    fwrite(&sec_len, sizeof(uint32_t), 1u, f);
+    fseek(f, sec_end, SEEK_SET);
+
+    /* Chunk 3: CONT (only active containers; masks/hash/tickers rebuilt on load) */
+    uint32_t cont_cnt = 0u;
+    for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) {
+        if (g_cont.hdrs[i].flags & VF_CONT_F_USED) cont_cnt++;
+    }
+    if (cont_cnt > 0u) {
+        uint32_t chdr[2] = { VF_TAG_CONT, 0u };
+        long chdr_pos = ftell(f);
+        fwrite(chdr, sizeof(uint32_t), 2u, f);
+        long cbody_start = ftell(f);
+        fwrite(&cont_cnt, sizeof(uint32_t), 1u, f);
+        for (uint32_t i = 0u; i < VF_CONT_MAX; ++i) {
+            const vf_container_t *c = &g_cont.hdrs[i];
+            if (!(c->flags & VF_CONT_F_USED)) continue;
+            vf_save_cont_rec_t rec;
+            memset(&rec, 0, sizeof(rec));
+            rec.old_id     = (uint16_t)i;
+            rec.partner_id = c->partner_id;
+            rec.burn       = c->u.furn.burn;
+            rec.burn_max   = c->u.furn.burn_max;
+            rec.cook       = c->u.furn.cook;
+            rec.cooldown   = c->u.hop.cooldown;
+            rec.wx         = g_cont.wx[i];
+            rec.wy         = g_cont.wy[i];
+            rec.wz         = g_cont.wz[i];
+            rec.type       = c->type;
+            rec.slot_count = c->slot_count;
+            rec.flags      = c->flags;
+            fwrite(&rec, sizeof(rec), 1u, f);
+            vf_inv_slot_t *sl = vf_cont_slots_ptr(&g_cont, (uint16_t)i);
+            if (sl && c->slot_count > 0u) fwrite(sl, sizeof(vf_inv_slot_t), c->slot_count, f);
+        }
+        long cend = ftell(f);
+        uint32_t clen = (uint32_t)(cend - cbody_start);
+        fseek(f, chdr_pos + (long)sizeof(uint32_t), SEEK_SET);
+        fwrite(&clen, sizeof(uint32_t), 1u, f);
+        fseek(f, cend, SEEK_SET);
+    }
+
+    /* Chunk 4: ENDR (player Ender Chest 27 slots) */
+    vf_tlv_write_chunk(f, VF_TAG_ENDR, g_cont.ender_inv, (uint32_t)sizeof(g_cont.ender_inv));
+
+    /* Chunk 5: SHLK (active Shulker Bags) */
+    uint32_t bag_cnt = 0u;
+    for (uint32_t b = 1u; b < VF_SHULKER_BAG_CAP; ++b) if (g_cont.shulker_bags[b].used) bag_cnt++;
+    if (bag_cnt > 0u) {
+        uint32_t blen = (uint32_t)(sizeof(uint32_t) + bag_cnt * (1u + sizeof(vf_inv_slot_t) * 27u));
+        uint32_t bhdr[2] = { VF_TAG_SHLK, blen };
+        fwrite(bhdr, sizeof(uint32_t), 2u, f);
+        fwrite(&bag_cnt, sizeof(uint32_t), 1u, f);
+        for (uint32_t b = 1u; b < VF_SHULKER_BAG_CAP; ++b) {
+            if (!g_cont.shulker_bags[b].used) continue;
+            uint8_t bid8 = (uint8_t)b;
+            fwrite(&bid8, 1u, 1u, f);
+            fwrite(g_cont.shulker_bags[b].slots, sizeof(vf_inv_slot_t), 27u, f);
+        }
+    }
+
+    /* Chunk 6: RDST (8A/8B Redstone node state: param/conn_mask/mirror/state/prev_clk/drum_id) */
+    uint32_t rs_cnt = 0u;
+    for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+        if (g_rs.used[i]) rs_cnt++;
+    }
+    if (rs_cnt > 0u) {
+        uint32_t rlen = (uint32_t)(sizeof(uint32_t) + rs_cnt * sizeof(vf_save_rdst_rec_t));
+        uint32_t rhdr[2] = { VF_TAG_RDST, rlen };
+        fwrite(rhdr, sizeof(uint32_t), 2u, f);
+        fwrite(&rs_cnt, sizeof(uint32_t), 1u, f);
+        for (uint32_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+            if (!g_rs.used[i]) continue;
+            vf_save_rdst_rec_t rec;
+            rec.wx        = g_rs.wx[i];
+            rec.wy        = g_rs.wy[i];
+            rec.wz        = g_rs.wz[i];
+            rec.kind      = g_rs.kind[i];
+            rec.facing    = g_rs.facing[i];
+            rec.param     = g_rs.param[i];
+            rec.state     = g_rs.state[i];
+            rec.conn_mask = g_rs.conn_mask[i];
+            rec.mirror    = g_rs.mirror[i];
+            rec.prev_clk  = g_rs.prev_clk[i];
+            rec.drum_id   = g_rs.drum_id[i];
+            fwrite(&rec, sizeof(rec), 1u, f);
+        }
+    }
+
+    /* Chunk 7: BABB (8B Babbage Punchcards & Drums pools - flat POD SoA) */
+    uint32_t bb_used = 0u;
+    for (uint32_t i = 1u; i < VF_BB_CARD_POOL_CAP; ++i) if (g_bb_cards.used[i]) { bb_used = 1u; break; }
+    if (!bb_used) {
+        for (uint32_t i = 0u; i < VF_BB_MAX_DRUMS; ++i) if (g_bb_drums.used[i]) { bb_used = 1u; break; }
+    }
+    if (bb_used) {
+        uint32_t bblen = (uint32_t)(sizeof(g_bb_cards) + sizeof(g_bb_drums));
+        uint32_t bbhdr[2] = { VF_TAG_BABB, bblen };
+        fwrite(bbhdr, sizeof(uint32_t), 2u, f);
+        fwrite(&g_bb_cards, sizeof(g_bb_cards), 1u, f);
+        fwrite(&g_bb_drums, sizeof(g_bb_drums), 1u, f);
+    }
+
+    /* Chunk 8: FLUD (7/20 per-section fluid_lvl RLE: uint16_t pair = (run8 << 8) | fval8) */
+    uint32_t flud_secs = 0u;
+    for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
+        if (!g_secs[i].fluid_lvl) continue;
+        int any = 0;
+        for (uint32_t k = 0u; k < 4096u; ++k) {
+            if (g_secs[i].fluid_lvl[k] != 0u) { any = 1; break; }
+        }
+        if (any) flud_secs++;
+    }
+    if (flud_secs > 0u) {
+        uint32_t fhdr[2] = { VF_TAG_FLUD, 0u };
+        long fhdr_pos = ftell(f);
+        fwrite(fhdr, sizeof(uint32_t), 2u, f);
+        long fbody_start = ftell(f);
+        fwrite(&flud_secs, sizeof(uint32_t), 1u, f);
+        uint16_t frle[4096];
+        for (uint32_t i = 0u; i < g_sec_cnt; ++i) {
+            const uint8_t *fl = g_secs[i].fluid_lvl;
+            if (!fl) continue;
+            int any = 0;
+            for (uint32_t k = 0u; k < 4096u; ++k) if (fl[k] != 0u) { any = 1; break; }
+            if (!any) continue;
+            int32_t coords[3] = { g_secs[i].sx, g_secs[i].sy, g_secs[i].sz };
+            fwrite(coords, sizeof(int32_t), 3u, f);
+            uint32_t pairs = 0u, pos = 0u;
+            while (pos < 4096u) {
+                uint8_t val = fl[pos];
+                uint32_t run = 1u;
+                while (pos + run < 4096u && fl[pos + run] == val && run < 255u) run++;
+                frle[pairs++] = (uint16_t)((run << 8u) | (uint32_t)val);
+                pos += run;
+            }
+            fwrite(&pairs, sizeof(uint32_t), 1u, f);
+            fwrite(frle, sizeof(uint16_t), pairs, f);
+        }
+        long fend = ftell(f);
+        uint32_t flen = (uint32_t)(fend - fbody_start);
+        fseek(f, fhdr_pos + (long)sizeof(uint32_t), SEEK_SET);
+        fwrite(&flen, sizeof(uint32_t), 1u, f);
+        fseek(f, fend, SEEK_SET);
+    }
+
+    /* Chunk 9: TOOL (9/20 g_tool_pool alloy instances + next_alloc cursor) */
+    uint32_t tool_used = 0u;
+    for (uint32_t i = 1u; i < VF_TOOL_POOL_CAP; ++i) {
+        if (g_tool_pool.used[i]) { tool_used = 1u; break; }
+    }
+    if (tool_used) {
+        uint32_t tlen = (uint32_t)(sizeof(g_tool_pool) + 4u);
+        uint32_t thdr_w[2] = { VF_TAG_TOOL, tlen };
+        uint32_t next_alloc32 = (uint32_t)g_tool_next_alloc;
+        fwrite(thdr_w, sizeof(uint32_t), 2u, f);
+        fwrite(&g_tool_pool, sizeof(g_tool_pool), 1u, f);
+        fwrite(&next_alloc32, sizeof(uint32_t), 1u, f);
+    }
+
+    /* Sentinel: END! */
+    vf_tlv_write_chunk(f, VF_TAG_END, NULL, 0u);
+
+    int write_err = ferror(f);
+    if (fclose(f) != 0 || write_err) {
+        remove(tmp_path);
+        return;
+    }
+    rename(tmp_path, g_save_path);
+    g_dirty_disk = 0;
+    printf("[VoxelFlow][Save] Saved VFS3 TLV (%u secs, %u conts, %u shulkers, %u rs, babb=%u, flud=%u, tool=%u) -> %s\n",
+           mod_cnt, cont_cnt, bag_cnt, rs_cnt, bb_used, flud_secs, tool_used, g_save_path);
+    fflush(stdout);
+}
+
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_tick.c">
+#include "vf_app_internal.h"
+
+/* Session state globals moved to vf_world/src/vf_world_state.c */
+uint8_t g_helm_lmb = 0u;
+
+static void vf_pin_player_to_helm(uint16_t hid) {
+    uint16_t bid = g_rs.body_id[hid];
+    float lx = (float)g_rs.wx[hid] + 0.5f;
+    float ly = (float)g_rs.wy[hid] + 1.0f;
+    float lz = (float)g_rs.wz[hid] + 0.5f;
+    if (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]) {
+        float loc[3] = { lx, ly, lz }, rw[3], prw[3];
+        vf_quat_rot_vec3(rw, g_bodies.quat[bid], loc);
+        vf_quat_rot_vec3(prw, g_bodies.prev_quat[bid], loc);
+        g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + rw[0];
+        g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + rw[1];
+        g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + rw[2];
+        g_phys.tiles[0].prev_px[0] = g_bodies.prev_pos[bid][0] + prw[0];
+        g_phys.tiles[0].prev_py[0] = g_bodies.prev_pos[bid][1] + prw[1];
+        g_phys.tiles[0].prev_pz[0] = g_bodies.prev_pos[bid][2] + prw[2];
+    } else {
+        g_phys.tiles[0].px[0] = g_phys.tiles[0].prev_px[0] = lx;
+        g_phys.tiles[0].py[0] = g_phys.tiles[0].prev_py[0] = ly;
+        g_phys.tiles[0].pz[0] = g_phys.tiles[0].prev_pz[0] = lz;
+    }
+    g_phys.tiles[0].vx[0] = 0.0f;
+    g_phys.tiles[0].vy[0] = 0.0f;
+    g_phys.tiles[0].vz[0] = 0.0f;
+}
+
+
+/* get_cam_eye_interp / get_cam_eye moved to vf_physics/src/vf_world_phys_glue.c */
+
+static void update_raycast(float yaw_deg, float pitch_deg) {
+    float cam[3];
+    get_cam_eye(cam);
+    float yr = yaw_deg * 0.0174532925f, pr = pitch_deg * 0.0174532925f;
+    float cp = cosf(pr);
+    float dx = -sinf(yr) * cp, dy = -sinf(pr), dz = cosf(yr) * cp;
+
+    g_hit_valid = 0;
+    g_hit_body_id = 0u;
+    int holding_empty_bucket = (g_selected >= 0 && g_selected < 9 && g_inv[g_selected].count > 0 &&
+                                g_bucket_empty_id > 0u && g_inv[g_selected].item_id == g_bucket_empty_id);
+    int32_t prev_x = INT32_MIN, prev_y = INT32_MIN, prev_z = INT32_MIN;
+    const float MAX_DIST = 8.0f;
+    float dir[3] = { dx, dy, dz };
+    uint16_t b_bid = 0u;
+    int32_t b_hx = 0, b_hy = 0, b_hz = 0, b_nx = 0, b_ny = 0, b_nz = 0;
+    float b_t = MAX_DIST;
+    int b_hit = vf_body_raycast_all(cam, dir, MAX_DIST, &b_bid, &b_hx, &b_hy, &b_hz, &b_nx, &b_ny, &b_nz, &b_t);
+    float limit_t = b_hit ? b_t : MAX_DIST;
+    for (int step = 0; step <= 320; ++step) {
+        float t = (float)step * 0.025f;
+        if (t > limit_t) break;
+        int32_t bx = (int32_t)floorf(cam[0] + dx * t);
+        int32_t by = (int32_t)floorf(cam[1] + dy * t);
+        int32_t bz = (int32_t)floorf(cam[2] + dz * t);
+        if (bx == prev_x && by == prev_y && bz == prev_z) continue;
+
+        if (holding_empty_bucket && step > 0) {
+            uint8_t fl = get_fluid_world(bx, by, bz);
+            int is_src = (fl != 0u && VF_FLUID_LVL(fl) == 0u && VF_FLUID_FALL(fl) == 0u);
+            int is_ps  = (g_powder_snow_id > 0u && VF_CELL_ID(get_block_world(bx, by, bz)) == g_powder_snow_id);
+            if (is_src || is_ps) {
+                g_hit_valid = 1;
+                g_hit_x = bx; g_hit_y = by; g_hit_z = bz;
+                g_hit_nx = prev_x - bx; g_hit_ny = prev_y - by; g_hit_nz = prev_z - bz;
+                g_hit_fx = 0.5f; g_hit_fy = 0.5f; g_hit_fz = 0.5f;
+                return;
+            }
+        }
+
+        {
+            uint16_t rcell = get_block_world(bx, by, bz);
+            uint16_t rbid  = VF_CELL_ID(rcell);
+            if (step > 0 && is_rs_block(rbid) && !VF_RS_RT_SPECS[rbid - g_rs_rt_start].is_cube &&
+                VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind != VF_RS_KIND_TORCH) {
+                uint8_t rk = VF_RS_RT_SPECS[rbid - g_rs_rt_start].rs_kind;
+                vf_subbox_t rbox = { 0, 0, 0, 16, 16, 16 };
+                if (rk == VF_RS_KIND_WIRE)            rbox = (vf_subbox_t){ 0, 0, 0, 16, 2, 16 };
+                else if (rk == VF_RS_KIND_PLATE)      rbox = (vf_subbox_t){ 1, 0, 1, 15, 2, 15 };
+                else if (rk == VF_RS_KIND_BUTTON)     rbox = (vf_subbox_t){ 5, 0, 5, 11, 3, 11 };
+                else if (rk == VF_RS_KIND_REPEATER || rk == VF_RS_KIND_COMPARATOR)
+                                                      rbox = (vf_subbox_t){ 0, 0, 0, 16, 3, 16 };
+                else if (rk == VF_RS_KIND_TORCH)      rbox = (vf_subbox_t){ 6, 0, 6, 10, 10, 10 };
+                else if (rk == VF_RS_KIND_LEVER)      rbox = (vf_subbox_t){ 5, 0, 5, 11, 10, 11 };
+                else if (rk == VF_RS_KIND_TRIPWIRE)   rbox = (vf_subbox_t){ 5, 1, 5, 11, 8, 11 };
+                else if (rk == VF_RS_KIND_BUS) {
+                    int has_up = (vf_rs_find(&g_rs, 0u, bx, by + 1, bz) != VF_RS_NONE);
+                    rbox = has_up ? (vf_subbox_t){ 2, 0, 2, 14, 16, 14 }
+                                  : (vf_subbox_t){ 2, 0, 2, 14, 5, 14 };
+                }
+                else if (rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU)
+                                                      rbox = (vf_subbox_t){ 0, 0, 0, 16, 3, 16 };
+                float ht = 0.0f;
+                int32_t hnx = prev_x - bx, hny = prev_y - by, hnz = prev_z - bz;
+                float hfx = 0.5f, hfy = 0.5f, hfz = 0.5f;
+                if (vf_ray_hit_subboxes(cam[0], cam[1], cam[2], dx, dy, dz, bx, by, bz,
+                                        &rbox, 1u, MAX_DIST, &ht, &hnx, &hny, &hnz, &hfx, &hfy, &hfz)) {
+                    g_hit_valid = 1;
+                    g_hit_x = bx; g_hit_y = by; g_hit_z = bz;
+                    g_hit_nx = hnx; g_hit_ny = hny; g_hit_nz = hnz;
+                    g_hit_fx = hfx; g_hit_fy = hfy; g_hit_fz = hfz;
+                    return;
+                }
+            }
+        }
+        if (world_has_shape_bit(bx, by, bz)) {
+            uint16_t cell = get_block_world(bx, by, bz);
+            uint16_t bid  = VF_CELL_ID(cell);
+            if (bid < g_block_def_count) {
+                uint8_t sk   = g_block_defs[bid].orient_mode;
+                uint8_t meta = VF_CELL_META(cell);
+                uint8_t conn = get_shape_conn4(bx, by, bz, sk);
+                uint8_t corn = (sk == VF_SHAPE_STAIRS) ? get_stair_corner(bx, by, bz, meta) : 0u;
+                vf_subbox_t boxes[5];
+                uint32_t nb = vf_shape_get_boxes(sk, meta, conn, corn, 0, boxes);
+                float ht = 0.0f;
+                int32_t hnx = 0, hny = 0, hnz = 0;
+                float hfx = 0.5f, hfy = 0.5f, hfz = 0.5f;
+                if (vf_ray_hit_subboxes(cam[0], cam[1], cam[2], dx, dy, dz, bx, by, bz,
+                                        boxes, nb, MAX_DIST, &ht, &hnx, &hny, &hnz, &hfx, &hfy, &hfz)) {
+                    g_hit_valid = 1;
+                    g_hit_x = bx; g_hit_y = by; g_hit_z = bz;
+                    g_hit_nx = hnx; g_hit_ny = hny; g_hit_nz = hnz;
+                    g_hit_fx = hfx; g_hit_fy = hfy; g_hit_fz = hfz;
+                    return;
+                }
+            }
+        } else if (step > 0 && (is_world_solid_1bit(bx, by, bz) || world_has_support_bit(bx, by, bz) || world_has_flora_bit(bx, by, bz) || (g_powder_snow_id > 0u && VF_CELL_ID(get_block_world(bx, by, bz)) == g_powder_snow_id))) {
+            vf_subbox_t full = { 0, 0, 0, 16, 16, 16 };
+            float ht = 0.0f;
+            int32_t hnx = prev_x - bx, hny = prev_y - by, hnz = prev_z - bz;
+            float hfx = 0.5f, hfy = 0.5f, hfz = 0.5f;
+            (void)vf_ray_hit_subboxes(cam[0], cam[1], cam[2], dx, dy, dz, bx, by, bz,
+                                      &full, 1u, MAX_DIST, &ht, &hnx, &hny, &hnz, &hfx, &hfy, &hfz);
+            g_hit_valid = 1;
+            g_hit_x = bx; g_hit_y = by; g_hit_z = bz;
+            g_hit_nx = hnx; g_hit_ny = hny; g_hit_nz = hnz;
+            g_hit_fx = hfx; g_hit_fy = hfy; g_hit_fz = hfz;
+            return;
+        }
+        prev_x = bx; prev_y = by; prev_z = bz;
+    }
+    if (b_hit) {
+        g_hit_valid = 1; g_hit_body_id = b_bid;
+        g_hit_x = b_hx; g_hit_y = b_hy; g_hit_z = b_hz;
+        g_hit_nx = b_nx; g_hit_ny = b_ny; g_hit_nz = b_nz;
+        g_hit_fx = 0.5f; g_hit_fy = 0.5f; g_hit_fz = 0.5f;
+    }
+}
+
+
+
+void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int down, int fast,
+                   int toggle_fly, float yaw_deg, float pitch_deg, int render_dist_chunks)
+{
+    if (!g_inited) return;
+    vf_cmd_drain_tick();
+    if (frame_dt > 0.05f) frame_dt = 0.05f;
+
+
+
+    if (toggle_fly) {
+        g_phys.tiles[0].flags[0] ^= VF_BODY_FLAG_FLY;
+        g_phys.tiles[0].vy[0] = 0.0f;
+    }
+
+    const float TICK_DT = 1.0f / 64.0f; /* Exact IEEE-754 2^-6 = 0.015625f */
+    g_accum += frame_dt;
+
+    float yr = yaw_deg * 0.0174532925f;
+    float fx = -sinf(yr), fz = cosf(yr);
+    float rx = -cosf(yr), rz = -sinf(yr);
+    float mx = fx * fwd + rx * strafe;
+    float mz = fz * fwd + rz * strafe;
+    float mlen = sqrtf(mx * mx + mz * mz);
+    if (mlen > 1.0f) { mx /= mlen; mz /= mlen; }
+
+    while (g_accum >= TICK_DT) {
+        g_world_tick++;
+        float sim_dt = TICK_DT * g_time_scale;
+        g_time_u += sim_dt / 3600.0f;
+        g_time_u -= floorf(g_time_u);
+        g_moon_sec += (double)sim_dt;
+        if (g_moon_sec >= 3780.0) g_moon_sec -= 3780.0 * floor(g_moon_sec / 3780.0);
+
+        if (g_space_tap_ticks > 0u) g_space_tap_ticks--;
+        if (jump_up && !g_prev_jump_tick) {
+            if (g_space_tap_ticks > 0u) {
+                g_phys.tiles[0].flags[0] ^= VF_BODY_FLAG_FLY;
+                g_phys.tiles[0].vy[0] = 0.0f;
+                g_space_tap_ticks = 0u;
+            } else {
+                g_space_tap_ticks = 21u; /* 7 MC ticks * 3 = 21 ticks at 60 TPS (0.35s) */
+            }
+        }
+        g_prev_jump_tick = jump_up;
+        uint32_t fl = g_phys.tiles[0].flags[0];
+        int is_fly = (fl & VF_BODY_FLAG_FLY) != 0;
+        int sneaking = (!is_fly && down);
+        g_player_sneaking = sneaking;
+        int was_grounded = ((fl & VF_PHYS_FLAG_ONGROUND) != 0);
+        float pre_px = g_phys.tiles[0].px[0], pre_py = g_phys.tiles[0].py[0], pre_pz = g_phys.tiles[0].pz[0];
+        float spd = is_fly ? (fast ? 52.0f : 20.0f) : (sneaking ? 2.6f : (fast ? 12.0f : 7.0f));
+
+        int seated = 0;
+        if (g_seated_helm_nid != VF_RS_NONE) {
+            if (g_seated_helm_nid < VF_RS_MAX_NODES && g_rs.used[g_seated_helm_nid] &&
+                g_rs.kind[g_seated_helm_nid] == VF_RS_KIND_HELM) {
+                seated = 1;
+                vf_rs_helm_set_inputs(&g_rs, g_seated_helm_nid,
+                                      (uint8_t)(fwd > 0.1f), (uint8_t)(fwd < -0.1f),
+                                      (uint8_t)(strafe < -0.1f), (uint8_t)(strafe > 0.1f),
+                                      (uint8_t)(jump_up != 0), (uint8_t)(down != 0),
+                                      g_helm_lmb, (uint8_t)(g_helm_rmb_ticks > 0u));
+                if (g_helm_rmb_ticks > 0u) g_helm_rmb_ticks--;
+                vf_pin_player_to_helm(g_seated_helm_nid);
+            } else {
+                g_seated_helm_nid = VF_RS_NONE;
+                g_helm_lmb = 0u;
+            }
+        }
+        if (seated) g_phys.tiles[0].flags[0] |= VF_BODY_FLAG_SEATED;
+        else        g_phys.tiles[0].flags[0] &= ~VF_BODY_FLAG_SEATED;
+        if (!seated) {
+            g_phys.tiles[0].vx[0] = mx * spd;
+            g_phys.tiles[0].vz[0] = mz * spd;
+            if (is_fly) {
+                g_phys.tiles[0].vy[0] = ((float)jump_up - (float)down) * spd;
+            } else if (jump_up && was_grounded) {
+                g_phys.tiles[0].vy[0] = 8.4f;
+                g_phys.tiles[0].flags[0] &= ~VF_PHYS_FLAG_ONGROUND;
+            }
+            vf_phys_integrate_auto(&g_phys, TICK_DT);
+            vf_phys_collide_world_ex(&g_phys, TICK_DT, is_world_solid_1bit,
+                                     get_world_friction, on_world_impact, on_body_bake);
+            step_fluid_physics(jump_up, is_fly);
+        }
+        /* Strict 0-tick-delay order: 1) helm -> 2) IMU -> 3) RS -> 4) couplers -> 5) aero -> 6) bodies */
+        vf_subspace_step_imu();
+        rs_step_world();
+        vf_subspace_step_couplers();
+        vf_subspace_step_aero(TICK_DT);
+        vf_body_step_all(TICK_DT);
+        if (seated) vf_pin_player_to_helm(g_seated_helm_nid);
+
+        /* Shift-sneak edge clamp checked against real sub-boxes (not occ_mask!) */
+        if (!seated && sneaking && was_grounded && !jump_up) {
+            float cur_px = g_phys.tiles[0].px[0], cur_py = g_phys.tiles[0].py[0], cur_pz = g_phys.tiles[0].pz[0];
+            float phw = g_phys.tiles[0].half_w[0];
+            if (!world_box_collides_shape(cur_px, pre_py - 0.35f, pre_pz, phw, 0.36f, NULL, NULL)) {
+                g_phys.tiles[0].px[0] = pre_px;
+                g_phys.tiles[0].vx[0] = 0.0f;
+            }
+            if (!world_box_collides_shape(g_phys.tiles[0].px[0], pre_py - 0.35f, cur_pz, phw, 0.36f, NULL, NULL)) {
+                g_phys.tiles[0].pz[0] = pre_pz;
+                g_phys.tiles[0].vz[0] = 0.0f;
+            }
+            if (cur_py < pre_py - 0.01f &&
+                world_box_collides_shape(g_phys.tiles[0].px[0], pre_py - 0.08f, g_phys.tiles[0].pz[0], phw, 0.10f, NULL, NULL)) {
+                g_phys.tiles[0].py[0] = pre_py;
+                g_phys.tiles[0].vy[0] = 0.0f;
+                g_phys.tiles[0].flags[0] |= VF_PHYS_FLAG_ONGROUND;
+            }
+        }
+
+        /* Smooth camera step-up offset decay (instant physics lift, silky camera) */
+        if (g_phys.player_step_delta != 0.0f) {
+            g_cam_step_offset -= g_phys.player_step_delta;
+            g_phys.player_step_delta = 0.0f;
+        }
+        g_cam_step_offset *= 0.72f;
+        if (fabsf(g_cam_step_offset) < 0.002f) g_cam_step_offset = 0.0f;
+        step_gravity_queue();
+        step_containers();
+        step_chest_anims(TICK_DT);
+        if ((g_world_tick & 15u) == 0u) step_fluids(VF_FLUID_WATER);
+        if ((g_world_tick & 63u) == 0u) step_fluids(VF_FLUID_LAVA);
+        step_flora_simulation();
+        if ((g_world_tick % 3u) == 0u) {
+            vf_fp_step(&g_footprints,
+                       g_phys.tiles[0].px[0], g_phys.tiles[0].py[0], g_phys.tiles[0].pz[0],
+                       g_phys.tiles[0].vx[0], g_phys.tiles[0].vz[0]);
+            vf_vk_upload_footprints(g_footprints.rgba16f);
+        }
+        vf_phys_collide_bodies_ex(&g_phys, is_world_solid_1bit, get_item_stack_shift);
+        /* Item pickup magnet + shrink (Minecraft-style, deletes even if inv full) */
+        float plx = g_phys.tiles[0].px[0];
+        float ply = g_phys.tiles[0].py[0] + 0.90f;
+        float plz = g_phys.tiles[0].pz[0];
+        for (uint32_t id = 1u; id < g_phys.body_count; ++id) {
+            vf_phys_tile8_t *t = &g_phys.tiles[id >> 3u];
+            uint32_t ln = id & 7u;
+            if (!(t->flags[ln] & VF_PHYS_FLAG_ACTIVE) || t->kind[ln] != VF_BODY_ITEM) continue;
+            /* Push-model Hopper suction: item checks block at (ix, iy, iz) & (ix, iy-1, iz) */
+            if (!(t->flags[ln] & VF_BODY_FLAG_PICKUP)) {
+                int32_t ix = (int32_t)floorf(t->px[ln]);
+                int32_t iy = (int32_t)floorf(t->py[ln]);
+                int32_t iz = (int32_t)floorf(t->pz[ln]);
+                uint16_t iid = t->item_id[ln];
+                if (iid > 0u && iid < g_block_def_count) {
+                    int is_sh = is_aux_flagged_item(iid);
+                    uint8_t cnt = is_sh ? 1u : (t->item_count[ln] ? t->item_count[ln] : 1u);
+                    uint8_t flg = is_sh ? t->item_count[ln] : 0u;
+                    uint8_t left = cnt;
+                    if (cont_try_hopper_pickup_item(ix, iy, iz, iid, cnt, flg, &left) ||
+                        cont_try_hopper_pickup_item(ix, iy - 1, iz, iid, cnt, flg, &left)) {
+                        if (left == 0u) {
+                            t->flags[ln] &= ~VF_PHYS_FLAG_ACTIVE;
+                            continue;
+                        } else if (!is_sh) {
+                            t->item_count[ln] = left;
+                        }
+                    }
+                }
+            }
+            if (t->rest_timer[ln] > 0.0f) {
+                t->rest_timer[ln] -= TICK_DT;
+                continue;
+            }
+            float dx = plx - t->px[ln], dy = ply - t->py[ln], dz = plz - t->pz[ln];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (!(t->flags[ln] & VF_BODY_FLAG_PICKUP)) {
+                if (d2 < 2.2f * 2.2f) {
+                    t->flags[ln] |= VF_BODY_FLAG_PICKUP | VF_BODY_FLAG_FLY;
+                }
+            }
+            if (t->flags[ln] & VF_BODY_FLAG_PICKUP) {
+                float k = 18.0f * TICK_DT;
+                if (k > 1.0f) k = 1.0f;
+                t->px[ln] += dx * k;
+                t->py[ln] += dy * k;
+                t->pz[ln] += dz * k;
+                t->half_w[ln] *= 0.86f;
+                t->half_h[ln] *= 0.86f;
+                if (d2 < 0.45f * 0.45f) {
+                    uint16_t item_id = t->item_id[ln];
+                    if (item_id == VF_ST_AIR || item_id >= g_block_def_count) {
+                        item_id = VF_ST_STONE;
+                        if (t->tex_layer[ln] == g_tex[VF_ST_DIRT])        item_id = VF_ST_DIRT;
+                        else if (t->tex_layer[ln] == g_tex[VF_ST_COBBLE]) item_id = VF_ST_COBBLE;
+                        else if (t->tex_layer[ln] == g_tex[VF_ST_SAND])   item_id = VF_ST_SAND;
+                        else if (t->tex_layer[ln] == g_tex[VF_ST_TORCH])  item_id = VF_ST_TORCH;
+                    }
+                    if (is_aux_flagged_item(item_id)) {
+                        for (int k = 0; k < 36; ++k) {
+                            if (g_inv[k].count == 0u) {
+                                g_inv[k].item_id = item_id;
+                                g_inv[k].count   = 1u;
+                                g_inv[k].flags   = t->item_count[ln]; /* restore shulker bag_id */
+                                break;
+                            }
+                        }
+                    } else {
+                        uint8_t pcnt = t->item_count[ln] ? t->item_count[ln] : 1u;
+                        inv_add_item(item_id, pcnt);
+                    }
+                    g_dirty_disk = 1;
+                    t->flags[ln] &= ~VF_PHYS_FLAG_ACTIVE;
+                }
+            }
+        }
+        for (uint32_t i = 0; i < SP_DMG_CAP; ++i) {
+            if (g_dmg_hp[i].used) {
+                g_dmg_hp[i].cool_timer -= TICK_DT;
+                if (g_dmg_hp[i].cool_timer <= 0.0f) g_dmg_hp[i].used = 0;
+            }
+        }
+        g_accum -= TICK_DT;
+    }
+
+    g_last_yaw = yaw_deg;
+    g_last_pitch = pitch_deg;
+    update_raycast(yaw_deg, pitch_deg);
+
+    int32_t pcx = (int32_t)floorf(g_phys.tiles[0].px[0] / 16.0f);
+    int32_t pcz = (int32_t)floorf(g_phys.tiles[0].pz[0] / 16.0f);
+    if (render_dist_chunks < 4) render_dist_chunks = 4;
+    if (render_dist_chunks > 32) render_dist_chunks = 32;
+
+    for (int32_t dz = -render_dist_chunks; dz <= render_dist_chunks; ++dz) {
+        for (int32_t dx = -render_dist_chunks; dx <= render_dist_chunks; ++dx) {
+            if (dx * dx + dz * dz <= render_dist_chunks * render_dist_chunks) {
+                int32_t s = get_or_alloc_slot(pcx + dx, -1, pcz + dz);
+                if (s >= 0 && !g_secs[s].meshed) g_secs[s].dirty_mesh = 1;
+            }
+        }
+    }
+
+    (void)solve_section_light_cross;
+    uint32_t job_cnt = 0;
+    for (uint32_t s = 0; s < g_sec_cnt && job_cnt < VF_MAX_MESH_JOBS_PER_FRAME; ++s) {
+        if (g_secs[s].dirty_mesh) {
+            g_mesh_jobs[job_cnt].slot_idx   = (int32_t)s;
+            g_mesh_jobs[job_cnt].face_count = 0;
+            g_mesh_jobs[job_cnt].faces      = NULL;
+            job_cnt++;
+        }
+    }
+    if (job_cnt > 0 && g_mesh_arena_ready) {
+        vf_arena_reset(&g_mesh_arena);
+        if (job_cnt == 1u || !g_dag) {
+            mesh_job_kernel(0u, 0u, job_cnt, NULL);
+        } else {
+            vf_dag_reset_tasks(g_dag);
+            vf_dag_task_desc_t tdesc;
+            memset(&tdesc, 0, sizeof(tdesc));
+            tdesc.name       = "greedy_mesh_sections";
+            tdesc.kernel     = mesh_job_kernel;
+            tdesc.user_data  = NULL;
+            tdesc.item_count = job_cnt;
+            tdesc.grain_size = 4u;
+            vf_mask256_set(&tdesc.write_mask, 0u);
+            if (vf_dag_add_task(g_dag, &tdesc) >= 0 && vf_dag_compile(g_dag) == 0) {
+                vf_dag_execute(g_dag);
+            } else {
+                mesh_job_kernel(0u, 0u, job_cnt, NULL);
+            }
+        }
+        vf_vk_wait_idle();
+        upload_meshed_jobs_gl(job_cnt);
+    }
+}
+
+
+void vf_stone_get_pos(float out3[3]) {
+    if (out3) {
+        out3[0] = g_phys.tiles[0].px[0];
+        out3[1] = g_phys.tiles[0].py[0];
+        out3[2] = g_phys.tiles[0].pz[0];
+    }
+}
+int   vf_stone_get_sec_count(void)  { return (int)g_sec_cnt; }
+int   vf_stone_is_gl_ok(void)       { return vf_vk_is_active(); }
+int   vf_stone_is_flying(void)      { return (g_phys.tiles[0].flags[0] & VF_BODY_FLAG_FLY) ? 1 : 0; }
+
+/* vf_stone_drop_all_blocks_burst moved to vf_physics/src/vf_world_phys_glue.c */
+
+int   vf_stone_get_body_count(void) { return (int)g_phys.body_count; }
+float vf_stone_get_durability(void) { return g_phys.tiles[0].durability[0]; }
+
+void vf_stone_upload_sky_textures(const uint8_t *sun_rgba32, const uint8_t *moon_rgba32) {
+    if (vf_vk_is_active()) {
+        vf_vk_upload_sky_textures(sun_rgba32, moon_rgba32);
+    }
+}
+
+void vf_stone_set_time_u(float u) {
+    u -= floorf(u);
+    if (u < 0.0f) u += 1.0f;
+    g_time_u = u;
+}
+
+float vf_stone_get_time_u(void) { return g_time_u; }
+
+void vf_stone_set_time_scale(float scale) {
+    if (scale < 0.0f) scale = 0.0f;
+    if (scale > 2000.0f) scale = 2000.0f;
+    g_time_scale = scale;
+}
+
+float vf_stone_get_time_scale(void) { return g_time_scale; }
+
+void vf_stone_get_sky_clear(float out3[3]) {
+    if (!out3) return;
+    float sun_dir[3], moon_dir[3], sky_col[3], sun_col[3], moon_col[3], ambient[3];
+    float sa, ma;
+    compute_celestials(sun_dir, moon_dir, sky_col, sun_col, moon_col, ambient, &sa, &ma);
+    out3[0] = g_sky_clear[0];
+    out3[1] = g_sky_clear[1];
+    out3[2] = g_sky_clear[2];
+}
+
+void vf_stone_set_blur(float amount) {
+    if (amount < 0.0f) amount = 0.0f;
+    if (amount > 1.0f) amount = 1.0f;
+    g_blur_amount = amount;
+}
+
+
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_app_use.c">
+#include "vf_app_internal.h"
+
+uint8_t g_helm_rmb_ticks = 0u;
+
+int vf_app_try_use_rmb(void) {
+    if (g_seated_helm_nid != VF_RS_NONE) {
+        int looking_at_helm = 0;
+        if (g_hit_valid) {
+            uint16_t bid_h = (g_seated_helm_nid < VF_RS_MAX_NODES) ? g_rs.body_id[g_seated_helm_nid] : 0u;
+            if (vf_rs_find(&g_rs, bid_h, g_hit_x, g_hit_y, g_hit_z) == g_seated_helm_nid ||
+                vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z) == g_seated_helm_nid) {
+                looking_at_helm = 1;
+            }
+        }
+        if (looking_at_helm || g_last_pitch < -60.0f) {
+            vf_rs_helm_release(&g_rs, g_seated_helm_nid);
+            g_seated_helm_nid = VF_RS_NONE;
+            g_helm_lmb = 0u;
+            g_helm_rmb_ticks = 0u;
+        } else {
+            g_helm_rmb_ticks = 4u;
+        }
+        return 1;
+    }
+    if (!g_hit_valid) {
+        if (g_selected >= 0 && g_selected < 9 && g_inv[g_selected].count > 0 &&
+            g_bucket_milk_id > 0u && g_inv[g_selected].item_id == g_bucket_milk_id) {
+            if (!g_creative_mode) { g_inv[g_selected].item_id = g_bucket_empty_id; g_inv[g_selected].count = 1u; }
+        }
+        return 1;
+    }
+
+    /* 0. RMB on any 4/20 CONTAINER opens its UI (unless Shift-sneaking to place against it) */
+    if (!g_player_sneaking && g_hit_body_id == 0u) {
+        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        uint16_t hid   = VF_CELL_ID(hcell);
+        uint8_t  hct   = get_block_cont_type(hid);
+        if (hct != VF_CONT_INVALID) {
+            g_cont.open_active = 1;
+            g_cont.open_type   = hct;
+            g_cont.open_wx     = g_hit_x;
+            g_cont.open_wy     = g_hit_y;
+            g_cont.open_wz     = g_hit_z;
+            g_cont.open_cont_id = vf_cont_hash_find(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z));
+            if (g_cont.open_cont_id == VF_CONT_NONE && get_block_cont_slot_count(hid) > 0u) {
+                g_cont.open_cont_id = vf_cont_alloc(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z),
+                                                    g_hit_x, g_hit_y, g_hit_z, hct,
+                                                    get_block_cont_slot_count(hid), VF_CELL_META(hcell) & 7u);
+            }
+            if (hct == VF_CONT_CHEST || hct == VF_CONT_ENDER) {
+                uint8_t cf = VF_CELL_META(hcell) & 3u;
+                uint8_t cc = get_shape_conn4(g_hit_x, g_hit_y, g_hit_z, VF_SHAPE_CHEST);
+                uint16_t ltex = (hct == VF_CONT_ENDER) ? 1146u : 1143u;
+                uint16_t ktex = (hct == VF_CONT_ENDER) ? 1180u : 1179u;
+                uint16_t pid = (hct == VF_CONT_CHEST && g_cont.open_cont_id < VF_CONT_MAX)
+                             ? g_cont.hdrs[g_cont.open_cont_id].partner_id : VF_CONT_NONE;
+                if (pid < VF_CONT_MAX) {
+                    int32_t pwx = g_cont.wx[pid], pwy = g_cont.wy[pid], pwz = g_cont.wz[pid];
+                    uint8_t pcc = get_shape_conn4(pwx, pwy, pwz, VF_SHAPE_CHEST);
+                    int8_t dx = (int8_t)(pwx - g_hit_x);
+                    int8_t dz = (int8_t)(pwz - g_hit_z);
+                    /* One unified seamless double-chest lid on master + static hide on slave */
+                    chest_promote_lid(g_hit_x, g_hit_y, g_hit_z, cf, cc, ltex, ktex, -1.48f, 1u, dx, dz);
+                    chest_promote_lid(pwx, pwy, pwz, cf, pcc, ltex, ktex, -1.48f, 2u, (int8_t)-dx, (int8_t)-dz);
+                } else {
+                    chest_promote_lid(g_hit_x, g_hit_y, g_hit_z, cf, cc, ltex, ktex, -1.48f, 0u, 0, 0);
+                }
+            }
+            memset(g_cont.temp_slots, 0, sizeof(g_cont.temp_slots));
+            return 1;
+        }
+    }
+
+    /* 1. RMB on an existing Trapdoor toggles open/closed without consuming held item */
+    if (!g_player_sneaking && g_hit_body_id == 0u && world_has_shape_bit(g_hit_x, g_hit_y, g_hit_z)) {
+        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        uint16_t hid   = VF_CELL_ID(hcell);
+        if (hid < g_block_def_count && g_block_defs[hid].category == VF_CAT_SHAPE &&
+            g_block_defs[hid].orient_mode == VF_SHAPE_TRAPDOOR) {
+            uint8_t nmeta = (uint8_t)(VF_CELL_META(hcell) ^ 4u);
+            set_block_world(g_hit_x, g_hit_y, g_hit_z, VF_CELL_PACK(hid, nmeta));
+            return 1;
+        }
+    }
+
+    vf_inv_slot_t *act = &g_inv[g_selected];
+    int has_held = (act->item_id != VF_ST_AIR && act->item_id < g_block_def_count && act->count > 0);
+
+    /* 1r-shift. 8B Shift+RMB (works even with empty hand!): isolate bus face OR mirror MUX/REG/ALU */
+    if (g_player_sneaking) {
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
+        if (rid != VF_RS_NONE) {
+            uint8_t rk = g_rs.kind[rid];
+            if (rk == VF_RS_KIND_BUS) {
+                int face = 0;
+                if (g_hit_nz < 0) face = 0;
+                else if (g_hit_nz > 0) face = 1;
+                else if (g_hit_nx > 0) face = 2;
+                else if (g_hit_nx < 0) face = 3;
+                else if (g_hit_ny > 0) face = 4;
+                else if (g_hit_ny < 0) face = 5;
+                g_rs.conn_mask[rid] ^= (uint8_t)(1u << face);
+                g_rs.dirty_graph = 1u;
+                return 1;
+            } else if (rk == VF_RS_KIND_MUX || rk == VF_RS_KIND_REG || rk == VF_RS_KIND_ALU) {
+                g_rs.mirror[rid] ^= 1u;
+                g_rs.dirty_graph = 1u;
+                return 1;
+            }
+        }
+    }
+
+    /* 1r-card. Holding punch_card on babbage_drum swaps physical card; never places as block */
+    if (has_held && g_rs_rt_start > 0u && is_punch_card_item(act->item_id)) {
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
+        if (rid != VF_RS_NONE && g_rs.kind[rid] == VF_RS_KIND_DRUM) {
+            uint8_t d = g_rs.drum_id[rid];
+            if (d < VF_BB_MAX_DRUMS && g_bb_drums.used[d]) {
+                uint8_t old_cid = g_bb_drums.card_id[d];
+                uint8_t new_cid = act->flags;
+                if (new_cid == 0u) {
+                    new_cid = vf_bb_card_alloc(&g_bb_cards, "CUSTOM");
+                    if (new_cid > 0u) vf_bb_card_load_preset(&g_bb_cards, new_cid, 0);
+                }
+                g_bb_drums.card_id[d] = new_cid;
+                vf_bb_drum_reset(&g_bb_drums, d);
+                act->flags = old_cid;
+                if (old_cid == 0u && !g_creative_mode) { act->count = 0u; act->item_id = VF_ST_AIR; }
+            }
+        }
+        return 1;
+    }
+
+    /* 1r. 8A/8B REDSTONE RMB interactions (works with EMPTY HAND too!) */
+    if (!g_player_sneaking) {
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
+        if (rid != VF_RS_NONE) {
+            uint8_t rk = g_rs.kind[rid];
+            if (rk == VF_RS_KIND_LEVER) {
+                uint8_t nv = g_rs.net_val[rid] ? 0u : 15u;
+                g_rs.net_val[rid] = nv;
+                g_rs.state[rid]   = nv;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                return 1;
+            } else if (rk == VF_RS_KIND_BUTTON) {
+                uint16_t hbid = VF_CELL_ID(get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z));
+                const char *bnm = vf_stone_get_block_name(hbid);
+                uint32_t dur = (bnm && strstr(bnm, "oak") != NULL) ? 30u : 20u;
+                g_rs.net_val[rid] = 15u;
+                g_rs.state[rid]   = 15u;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                vf_rs_schedule(&g_rs, rid, g_rs.island_id[rid], 0u, 1u, dur);
+                return 1;
+            } else if (rk == VF_RS_KIND_REPEATER) {
+                g_rs.param[rid] = (uint8_t)((g_rs.param[rid] & 3u) + 1u);
+                g_rs.dirty_graph = 1u;
+                return 1;
+            } else if (rk == VF_RS_KIND_COMPARATOR) {
+                g_rs.param[rid] ^= 1u;
+                g_rs.dirty_graph = 1u;
+                return 1;
+
+            } else if (rk == VF_RS_KIND_ALU) {
+                g_rs.param[rid] = (uint8_t)((g_rs.param[rid] + 1u) & 7u);
+                g_rs.dirty_graph = 1u;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                return 1;
+            } else if (rk == VF_RS_KIND_DRUM) {
+                uint8_t d = g_rs.drum_id[rid];
+                if (d < VF_BB_MAX_DRUMS && g_bb_drums.used[d]) {
+                    g_open_drum = (int)d;
+                    return 1;
+                }
+            } else if (rk == VF_RS_KIND_ANCHOR) {
+                if (g_rs.body_id[rid] == 0u) {
+                    (void)vf_body_detach_from_anchor(g_hit_x, g_hit_y, g_hit_z);
+                } else {
+                    (void)vf_body_toggle_drydock(g_rs.body_id[rid]);
+                }
+                return 1;
+            } else if (rk == VF_RS_KIND_HINGE || rk == VF_RS_KIND_SLIDER) {
+                (void)vf_body_toggle_hinge_mode(rid);
+                return 1;
+            } else if (rk == VF_RS_KIND_COUPLER) {
+                g_rs.param[rid] ^= 1u;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                return 1;
+            } else if (rk == VF_RS_KIND_HELM) {
+                g_seated_helm_nid = rid;
+                g_helm_lmb = 0u;
+                return 1;
+            } else if (rk == VF_RS_KIND_IMU) {
+                g_rs.param[rid] = (uint8_t)((g_rs.param[rid] + 1u) % 6u);
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                return 1;
+            }
+        }
+    }
+
+    if (!has_held) return 1;
+
+    uint16_t place_blk = act->item_id;
+
+    /* 1a. 9/20 TOOL_HARVEST RMB utility actions (never place tools as blocks!) */
+    if (is_tool_item(place_blk)) {
+        if (g_hit_body_id > 0u) return 1;
+        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        uint16_t hid   = VF_CELL_ID(hcell);
+        const char *hnm = (hid < g_block_def_count) ? vf_stone_get_block_name(hid) : "";
+        int spent = 0;
+        if (place_blk == g_tool_hoe_id) {
+            if (hid == VF_ST_DIRT || (hnm && (strstr(hnm, "grass_block") != NULL || strstr(hnm, "dirt") != NULL))) {
+                uint16_t farm = find_blk_by_name("farmland");
+                if (farm > 0u) { set_block_world(g_hit_x, g_hit_y, g_hit_z, farm); spent = 1; }
+            }
+        } else if (place_blk == g_tool_shovel_id) {
+            if (hid == VF_ST_DIRT || (hnm && strstr(hnm, "grass_block") != NULL)) {
+                uint16_t path = find_blk_by_name("dirt_path");
+                if (path == 0u) path = find_blk_by_name("coarse_dirt");
+                if (path > 0u) { set_block_world(g_hit_x, g_hit_y, g_hit_z, path); spent = 1; }
+            }
+        } else if (place_blk == g_tool_axe_id) {
+            if (hid < g_block_def_count && g_block_defs[hid].prev_state_id != 0u) {
+                set_block_world(g_hit_x, g_hit_y, g_hit_z, g_block_defs[hid].prev_state_id);
+                spent = 1;
+            }
+        } else if (place_blk == g_tool_flint_id) {
+            int32_t px = g_hit_x + g_hit_nx, py = g_hit_y + g_hit_ny, pz = g_hit_z + g_hit_nz;
+            if (VF_CELL_ID(get_block_world(px, py, pz)) == VF_ST_AIR) {
+                uint16_t fire_blk = find_blk_by_name("campfire");
+                if (fire_blk == 0u) fire_blk = VF_ST_TORCH;
+                set_block_world(px, py, pz, fire_blk);
+                spent = 1;
+            }
+        } else if (place_blk == g_tool_brush_id) {
+            if (g_block_harvest[hid] & VF_HARV_BRUSH) {
+                uint32_t rh = ((uint32_t)g_hit_x * 73856093u ^ (uint32_t)g_hit_z * 83492791u ^ (uint32_t)g_world_tick);
+                static const char *const FINDS[4] = { "coal_ore", "iron_ore", "lapis_ore", "gold_ore" };
+                uint16_t fid = find_blk_by_name(FINDS[rh & 3u]);
+                if (fid == 0u) fid = VF_ST_COBBLE;
+                uint16_t ftex = g_block_defs[fid].tex_faces[0];
+                uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, ftex,
+                                                (float)g_hit_x + 0.5f, (float)g_hit_y + 1.05f, (float)g_hit_z + 0.5f,
+                                                0.0f, 2.8f, 0.0f,
+                                                0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+                if (bid != UINT32_MAX) {
+                    g_phys.tiles[bid >> 3u].item_id[bid & 7u] = fid;
+                    g_phys.tiles[bid >> 3u].item_count[bid & 7u] = 1u;
+                    g_phys.tiles[bid >> 3u].rest_timer[bid & 7u] = 0.25f;
+                }
+                spent = 1;
+            }
+        } else if (place_blk == g_tool_shears_id) {
+            if (g_block_harvest[hid] & VF_HARV_SHEARS) {
+                vf_stone_break();
+                spent = 1;
+            }
+        }
+        if (spent && !g_creative_mode && is_alloy_tool_item(place_blk) && act->flags > 0u && g_tool_pool.used[act->flags]) {
+            uint8_t tid = act->flags;
+            if (g_tool_pool.durability[tid] > 1u) g_tool_pool.durability[tid]--;
+            else { tool_pool_free_id(tid); act->item_id = VF_ST_AIR; act->count = 0u; act->flags = 0u; }
+        }
+        return 1;
+    }
+
+    /* 1b. 7/20 FLUID_BUCKET interactions (milk, empty bucket scoop, water/lava/snow/mob buckets) */
+    if (is_bucket_item(place_blk)) {
+        /* Milk bucket: drink anywhere (hook for 15/20 POTION status clear) */
+        if (place_blk == g_bucket_milk_id) {
+            if (!g_creative_mode) { act->item_id = g_bucket_empty_id; act->count = 1u; }
+            return 1;
+        }
+        /* Empty bucket (stack up to 16): scoop ONLY sources (lvl==0) or powder_snow, never overwrite stack! */
+        if (place_blk == g_bucket_empty_id) {
+            uint8_t fl = get_fluid_world(g_hit_x, g_hit_y, g_hit_z);
+            uint16_t filled_id = 0u;
+            if (fl != 0u && VF_FLUID_LVL(fl) == 0u && VF_FLUID_FALL(fl) == 0u) {
+                uint32_t fty = VF_FLUID_TYPE(fl);
+                filled_id = (fty == VF_FLUID_LAVA) ? g_bucket_lava_id : g_bucket_water_id;
+                set_fluid_world(g_hit_x, g_hit_y, g_hit_z, 0u, 0);
+            } else if (g_powder_snow_id > 0u && VF_CELL_ID(get_block_world(g_hit_x, g_hit_y, g_hit_z)) == g_powder_snow_id) {
+                filled_id = g_bucket_snow_id;
+                set_block_world(g_hit_x, g_hit_y, g_hit_z, VF_ST_AIR);
+            } else {
+                return 1;
+            }
+            if (!g_creative_mode) {
+                if (act->count <= 1u) {
+                    act->item_id = filled_id;
+                    act->count   = 1u;
+                } else {
+                    act->count--;
+                    if (inv_try_add_item(filled_id, 1u) > 0u) {
+                        /* Inventory full -> drop filled bucket in front of player */
+                        uint32_t db = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, g_block_defs[filled_id].tex_faces[0],
+                                                       g_phys.tiles[0].px[0], g_phys.tiles[0].py[0] + 1.1f, g_phys.tiles[0].pz[0],
+                                                       0.0f, 2.2f, 0.0f,
+                                                       0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+                        if (db != UINT32_MAX) {
+                            g_phys.tiles[db >> 3u].item_id[db & 7u]    = filled_id;
+                            g_phys.tiles[db >> 3u].item_count[db & 7u] = 1u;
+                            g_phys.tiles[db >> 3u].rest_timer[db & 7u] = 0.50f;
+                        }
+                    }
+                }
+            }
+            return 1;
+        }
+        int32_t tx = g_hit_x + g_hit_nx, ty = g_hit_y + g_hit_ny, tz = g_hit_z + g_hit_nz;
+        /* Water bucket & Mob buckets: allow waterlogging waterloggable hit block (incl. Shift+RMB on chest!) */
+        if (place_blk == g_bucket_water_id || is_mob_bucket_item(place_blk)) {
+            uint16_t hit_bid = VF_CELL_ID(get_block_world(g_hit_x, g_hit_y, g_hit_z));
+            if (is_waterloggable_block(hit_bid)) {
+                uint8_t cur_f = get_fluid_world(g_hit_x, g_hit_y, g_hit_z);
+                if (VF_FLUID_TYPE(cur_f) != VF_FLUID_WATER || VF_FLUID_LVL(cur_f) != 0u) {
+                    tx = g_hit_x; ty = g_hit_y; tz = g_hit_z;
+                }
+            }
+            set_fluid_world(tx, ty, tz, VF_FLUID_PACK(VF_FLUID_WATER, 0u, 0u), 0);
+            if (is_mob_bucket_item(place_blk)) {
+                /* Visual swimming mob stub until 19/20 SPAWN_EGG connects full AI mob registry */
+                uint32_t mb = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, g_block_defs[place_blk].tex_faces[0],
+                                               (float)tx + 0.5f, (float)ty + 0.35f, (float)tz + 0.5f,
+                                               0.6f, 0.8f, -0.4f,
+                                               0.22f, 0.28f, 3.0f, 0.30f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
+                if (mb != UINT32_MAX) {
+                    g_phys.tiles[mb >> 3u].item_id[mb & 7u]    = 0u; /* non-pickupable swimming critter stub */
+                    g_phys.tiles[mb >> 3u].item_count[mb & 7u] = 0u;
+                }
+            }
+            if (!g_creative_mode) { act->item_id = g_bucket_empty_id; act->count = 1u; }
+            return 1;
+        }
+        /* Lava bucket: STRICTLY no waterlogging (only pours into adjacent non-solid, non-shape cell) */
+        if (place_blk == g_bucket_lava_id) {
+            if (!is_world_solid_1bit(tx, ty, tz) && !world_has_shape_bit(tx, ty, tz)) {
+                set_fluid_world(tx, ty, tz, VF_FLUID_PACK(VF_FLUID_LAVA, 0u, 0u), 0);
+                if (!g_creative_mode) { act->item_id = g_bucket_empty_id; act->count = 1u; }
+            }
+            return 1;
+        }
+        /* Powder snow bucket: places powder_snow block */
+        if (place_blk == g_bucket_snow_id && g_powder_snow_id > 0u) {
+            if (VF_CELL_ID(get_block_world(tx, ty, tz)) == VF_ST_AIR) {
+                set_block_world(tx, ty, tz, g_powder_snow_id);
+                if (!g_creative_mode) { act->item_id = g_bucket_empty_id; act->count = 1u; }
+            }
+            return 1;
+        }
+        return 1;
+    }
+
+    return 0;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_cmd_exec.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_cmd.h"
+#include "vf_app_internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define VF_CMD_MAX_BOX_VOXELS  262144u
+#define VF_CMD_DIRTY_LIST_CAP  4096u
+
+typedef struct cmd_batch {
+    uint64_t sec_bits[STONE_MAX_SECTIONS / 64u];
+    uint8_t  sec_border[STONE_MAX_SECTIONS];
+    uint32_t dirty_list[VF_CMD_DIRTY_LIST_CAP];
+    uint32_t dirty_cnt;
+    int32_t  last_sx, last_sy, last_sz;
+    int32_t  last_slot;
+    int      dirty_any;
+    int      rs_dirty;
+} cmd_batch_t;
+
+static cmd_batch_t g_batch;
+static uint32_t    g_cmd_pass = 0u;
+static uint32_t    g_cmd_fail = 0u;
+
+void     vf_cmd_reset_stats(void)     { g_cmd_pass = 0u; g_cmd_fail = 0u; }
+uint32_t vf_cmd_get_pass_count(void)  { return g_cmd_pass; }
+uint32_t vf_cmd_get_fail_count(void)  { return g_cmd_fail; }
+
+static float u32_to_f32(uint32_t u) {
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static void batch_mark_sec(int32_t slot, uint32_t lx, uint32_t ly, uint32_t lz) {
+    uint32_t s = (uint32_t)slot;
+    uint64_t bit = 1ULL << (s & 63u);
+    if ((g_batch.sec_bits[s >> 6u] & bit) == 0ULL) {
+        g_batch.sec_bits[s >> 6u] |= bit;
+        if (g_batch.dirty_cnt < VF_CMD_DIRTY_LIST_CAP) {
+            g_batch.dirty_list[g_batch.dirty_cnt++] = s;
+        }
+    }
+    uint8_t b = 0u;
+    if (lx == 0u)  b |= 1u;
+    if (lx == 15u) b |= 2u;
+    if (ly == 0u)  b |= 4u;
+    if (ly == 15u) b |= 8u;
+    if (lz == 0u)  b |= 16u;
+    if (lz == 15u) b |= 32u;
+    g_batch.sec_border[s] |= b;
+    g_batch.dirty_any = 1;
+}
+
+static void batch_set_voxel(int32_t wx, int32_t wy, int32_t wz, uint16_t cell) {
+    int32_t sx = wx >> 4, sy = wy >> 4, sz = wz >> 4;
+    int32_t s;
+    if (g_batch.last_slot >= 0 && sx == g_batch.last_sx && sy == g_batch.last_sy && sz == g_batch.last_sz) {
+        s = g_batch.last_slot;
+    } else {
+        s = get_or_alloc_slot(sx, sy, sz);
+        g_batch.last_sx = sx; g_batch.last_sy = sy; g_batch.last_sz = sz;
+        g_batch.last_slot = s;
+    }
+    if (s < 0) return;
+
+    uint32_t lx = (uint32_t)(wx & 15), ly = (uint32_t)(wy & 15), lz = (uint32_t)(wz & 15);
+    uint32_t idx = (ly << 8u) | (lz << 4u) | lx;
+    uint16_t old_cell = sec_read_blk(&g_secs[s], idx);
+    if (old_cell == cell) return;
+
+    sec_write_blk(&g_secs[s], lx, ly, lz, cell);
+    batch_mark_sec(s, lx, ly, lz);
+
+    if (is_rs_block(VF_CELL_ID(old_cell)) || is_rs_block(VF_CELL_ID(cell))) {
+        rs_sync_block_at(wx, wy, wz, cell);
+        g_batch.rs_dirty = 1;
+    }
+}
+
+static void batch_commit(void) {
+    if (!g_batch.dirty_any) return;
+    for (uint32_t i = 0u; i < g_batch.dirty_cnt; ++i) {
+        uint32_t s = g_batch.dirty_list[i];
+        stone_sec_t *sec = &g_secs[s];
+        sec->modified    = 1u;
+        sec->dirty_light = 1u;
+        sec->dirty_mesh  = 1u;
+        uint8_t b = g_batch.sec_border[s];
+        if (b & 1u)  mark_dirty_neighbor(sec->sx - 1, sec->sy, sec->sz);
+        if (b & 2u)  mark_dirty_neighbor(sec->sx + 1, sec->sy, sec->sz);
+        if (b & 4u)  mark_dirty_neighbor(sec->sx, sec->sy - 1, sec->sz);
+        if (b & 8u)  mark_dirty_neighbor(sec->sx, sec->sy + 1, sec->sz);
+        if (b & 16u) mark_dirty_neighbor(sec->sx, sec->sy, sec->sz - 1);
+        if (b & 32u) mark_dirty_neighbor(sec->sx, sec->sy, sec->sz + 1);
+        g_batch.sec_bits[s >> 6u] = 0ULL;
+        g_batch.sec_border[s]     = 0u;
+    }
+    if (g_batch.dirty_cnt >= VF_CMD_DIRTY_LIST_CAP) {
+        memset(g_batch.sec_bits, 0, sizeof(g_batch.sec_bits));
+        memset(g_batch.sec_border, 0, sizeof(g_batch.sec_border));
+    }
+    g_dirty_disk = 1;
+    g_occ_dirty  = 1;
+    if (g_batch.rs_dirty) {
+        g_rs.dirty_graph = 1u;
+    }
+    g_batch.dirty_cnt = 0u;
+    g_batch.dirty_any = 0;
+    g_batch.rs_dirty  = 0;
+    g_batch.last_slot = -1;
+}
+
+static void exec_box(const vf_cmd_t *c, uint16_t cell, int hollow) {
+    int32_t x0 = (c->x0 < c->x1) ? c->x0 : c->x1;
+    int32_t x1 = (c->x0 < c->x1) ? c->x1 : c->x0;
+    int32_t y0 = (c->y0 < c->y1) ? c->y0 : c->y1;
+    int32_t y1 = (c->y0 < c->y1) ? c->y1 : c->y0;
+    int32_t z0 = (c->z0 < c->z1) ? c->z0 : c->z1;
+    int32_t z1 = (c->z0 < c->z1) ? c->z1 : c->z0;
+    uint64_t vol = (uint64_t)(x1 - x0 + 1) * (uint64_t)(y1 - y0 + 1) * (uint64_t)(z1 - z0 + 1);
+    if (vol > VF_CMD_MAX_BOX_VOXELS) {
+        vf_cmd_outf("[FAIL] box volume %llu exceeds cap %u\n",
+                    (unsigned long long)vol, VF_CMD_MAX_BOX_VOXELS);
+        return;
+    }
+    for (int32_t y = y0; y <= y1; ++y) {
+        for (int32_t z = z0; z <= z1; ++z) {
+            for (int32_t x = x0; x <= x1; ++x) {
+                if (hollow && x > x0 && x < x1 && y > y0 && y < y1 && z > z0 && z < z1) continue;
+                batch_set_voxel(x, y, z, cell);
+            }
+        }
+    }
+}
+
+static void exec_line3d(const vf_cmd_t *c, uint16_t cell) {
+    int32_t x = c->x0, y = c->y0, z = c->z0;
+    int32_t dx = abs(c->x1 - c->x0), sx = (c->x1 >= c->x0) ? 1 : -1;
+    int32_t dy = abs(c->y1 - c->y0), sy = (c->y1 >= c->y0) ? 1 : -1;
+    int32_t dz = abs(c->z1 - c->z0), sz = (c->z1 >= c->z0) ? 1 : -1;
+    batch_set_voxel(x, y, z, cell);
+    if (dx >= dy && dx >= dz) {
+        int32_t p1 = 2 * dy - dx, p2 = 2 * dz - dx;
+        for (int32_t i = 0; i < dx; ++i) {
+            x += sx;
+            if (p1 >= 0) { y += sy; p1 -= 2 * dx; }
+            if (p2 >= 0) { z += sz; p2 -= 2 * dx; }
+            p1 += 2 * dy; p2 += 2 * dz;
+            batch_set_voxel(x, y, z, cell);
+        }
+    } else if (dy >= dx && dy >= dz) {
+        int32_t p1 = 2 * dx - dy, p2 = 2 * dz - dy;
+        for (int32_t i = 0; i < dy; ++i) {
+            y += sy;
+            if (p1 >= 0) { x += sx; p1 -= 2 * dy; }
+            if (p2 >= 0) { z += sz; p2 -= 2 * dy; }
+            p1 += 2 * dx; p2 += 2 * dz;
+            batch_set_voxel(x, y, z, cell);
+        }
+    } else {
+        int32_t p1 = 2 * dy - dz, p2 = 2 * dx - dz;
+        for (int32_t i = 0; i < dz; ++i) {
+            z += sz;
+            if (p1 >= 0) { y += sy; p1 -= 2 * dz; }
+            if (p2 >= 0) { x += sx; p2 -= 2 * dz; }
+            p1 += 2 * dy; p2 += 2 * dx;
+            batch_set_voxel(x, y, z, cell);
+        }
+    }
+}
+
+static void exec_ring(const vf_cmd_t *c, uint16_t cell) {
+    int32_t r = c->x1;
+    int32_t thick = (c->y1 > 0) ? c->y1 : 1;
+    if (r < 0 || r > 256) return;
+    int32_t r_in = (r > thick) ? (r - thick) : 0;
+    int32_t r_out2 = r * r;
+    int32_t r_in2  = r_in * r_in;
+    for (int32_t dz = -r; dz <= r; ++dz) {
+        for (int32_t dx = -r; dx <= r; ++dx) {
+            int32_t d2 = dx * dx + dz * dz;
+            if (d2 <= r_out2 && (r_in == 0 || d2 > r_in2)) {
+                batch_set_voxel(c->x0 + dx, c->y0, c->z0 + dz, cell);
+            }
+        }
+    }
+}
+
+static void exec_rs_cfg(const vf_cmd_t *c) {
+    batch_commit();
+    uint16_t nid = vf_rs_find(&g_rs, 0u, c->x0, c->y0, c->z0);
+    if (nid == VF_RS_NONE) {
+        vf_cmd_outf("[FAIL] rs: no node at (%d,%d,%d)\n", c->x0, c->y0, c->z0);
+        return;
+    }
+    g_rs.param[nid] = (uint8_t)(c->blk_id & 0xFFu);
+    if (c->meta & 1u) g_rs.conn_mask[nid] = (uint8_t)(c->x1 & 0x3Fu);
+    if (c->meta & 2u) g_rs.mirror[nid]    = (uint8_t)(c->y1 & 1u);
+    g_rs.dirty_graph = 1u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[nid]);
+}
+
+static void exec_drum_cmd(const vf_cmd_t *c, int is_op) {
+    batch_commit();
+    uint16_t nid = vf_rs_find(&g_rs, 0u, c->x0, c->y0, c->z0);
+    if (nid == VF_RS_NONE || g_rs.kind[nid] != VF_RS_KIND_DRUM) {
+        vf_cmd_outf("[FAIL] drum: no babbage_drum at (%d,%d,%d)\n", c->x0, c->y0, c->z0);
+        return;
+    }
+    uint8_t d = g_rs.drum_id[nid];
+    if (d >= VF_BB_MAX_DRUMS || !g_bb_drums.used[d]) return;
+    uint8_t cid = g_bb_drums.card_id[d];
+    if (cid == 0u) {
+        cid = vf_bb_card_alloc(&g_bb_cards, "CMD_CARD");
+        if (cid == 0u) return;
+        g_bb_drums.card_id[d] = cid;
+    }
+    if (!is_op) {
+        vf_bb_card_load_preset(&g_bb_cards, cid, (int)c->blk_id);
+    } else {
+        g_bb_cards.code[cid][c->blk_id & VF_BB_CODE_MASK] = (uint16_t)(c->aux & 0xFFFFu);
+    }
+    vf_bb_drum_reset(&g_bb_drums, d);
+    memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+    g_rs.dirty_graph = 1u;
+    vf_rs_wake_island(&g_rs, g_rs.island_id[nid]);
+}
+
+static void exec_assert_sig(const vf_cmd_t *c) {
+    batch_commit();
+    uint32_t got = (uint32_t)vf_rs_get_visual_power(&g_rs, 0u, c->x0, c->y0, c->z0);
+    if (got == c->aux) {
+        g_cmd_pass++;
+        vf_cmd_outf("[PASS] assert_sig (%d,%d,%d) == %u\n", c->x0, c->y0, c->z0, c->aux);
+    } else {
+        g_cmd_fail++;
+        vf_cmd_outf("[FAIL] assert_sig (%d,%d,%d) got=%u expected=%u\n",
+                    c->x0, c->y0, c->z0, got, c->aux);
+    }
+}
+
+static void exec_assert_body(const vf_cmd_t *c) {
+    batch_commit();
+    uint16_t bid = c->blk_id;
+    int ok = 0;
+    uint32_t got = 0u;
+    if (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]) {
+        if (c->meta == 0u) {
+            got = (g_bodies.flags[bid] & VF_BODY_F_ACTIVE) ? 1u : 0u;
+            ok = (got == c->aux);
+        } else if (c->meta == 1u) {
+            got = g_bodies.block_count[bid];
+            ok = (got == c->aux);
+        } else {
+            float deg = g_bodies.joint_angle[bid] * (180.0f / VF_PI_F);
+            while (deg < 0.0f) deg += 360.0f;
+            while (deg >= 360.0f) deg -= 360.0f;
+            float exp_d = (float)(c->aux % 360u);
+            float diff = fabsf(deg - exp_d);
+            if (diff > 180.0f) diff = 360.0f - diff;
+            got = (uint32_t)(deg + 0.5f) % 360u;
+            ok = (diff <= 2.0f);
+        }
+    } else if (c->meta == 0u && c->aux == 0u) {
+        ok = 1;
+    }
+    if (ok) {
+        g_cmd_pass++;
+        vf_cmd_outf("[PASS] assert_body id=%u kind=%u got=%u exp=%u\n",
+                    (unsigned)bid, (unsigned)c->meta, got, c->aux);
+    } else {
+        g_cmd_fail++;
+        vf_cmd_outf("[FAIL] assert_body id=%u kind=%u got=%u exp=%u\n",
+                    (unsigned)bid, (unsigned)c->meta, got, c->aux);
+    }
+}
+
+static void exec_assert_blk(const vf_cmd_t *c) {
+    batch_commit();
+    uint16_t got = VF_CELL_ID(get_block_world(c->x0, c->y0, c->z0));
+    if (got == c->blk_id) {
+        g_cmd_pass++;
+        vf_cmd_outf("[PASS] assert_blk (%d,%d,%d) == %u\n",
+                    c->x0, c->y0, c->z0, (unsigned)c->blk_id);
+    } else {
+        g_cmd_fail++;
+        vf_cmd_outf("[FAIL] assert_blk (%d,%d,%d) got=%u expected=%u\n",
+                    c->x0, c->y0, c->z0, (unsigned)got, (unsigned)c->blk_id);
+    }
+}
+
+uint32_t vf_cmd_drain_tick(void) {
+    vf_cmd_ring_t *r = vf_cmd_ring_ptr();
+    uint32_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);
+    uint32_t head = atomic_load_explicit(&r->head, memory_order_acquire);
+    if (tail == head) return 0u;
+
+    g_batch.last_slot = -1;
+    uint32_t executed = 0u;
+    while (tail != head) {
+        vf_cmd_t c = r->slots[tail & VF_CMD_RING_MASK];
+        tail++;
+        atomic_store_explicit(&r->tail, tail, memory_order_release);
+        vf_cmd_set_reply_slot(c.reply_slot);
+        uint16_t cell = VF_CELL_PACK(c.blk_id, c.meta);
+        int ok = 1;
+
+        if (c.op == VF_CMD_SET || c.op == VF_CMD_RING || c.op == VF_CMD_RS || c.op == VF_CMD_DRUM ||
+            c.op == VF_CMD_DRUM_OP || c.op == VF_CMD_ASSERT_SIG || c.op == VF_CMD_ASSERT_BLK ||
+            c.op == VF_CMD_BODY_DETACH || c.op == VF_CMD_HELM) {
+            ok = vf_cmd_resolve_i32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &c.x0, &c.y0, &c.z0);
+        } else if (c.op == VF_CMD_BOX || c.op == VF_CMD_BOXH || c.op == VF_CMD_LINE || c.op == VF_CMD_CLEAR) {
+            ok = vf_cmd_resolve_i32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &c.x0, &c.y0, &c.z0) &&
+                 vf_cmd_resolve_i32(c.x1, c.y1, c.z1, c.f1, c.c1_mode, &c.x1, &c.y1, &c.z1);
+        }
+
+        if (ok) switch (c.op) {
+            case VF_CMD_SET:   batch_set_voxel(c.x0, c.y0, c.z0, cell); break;
+            case VF_CMD_BOX:   exec_box(&c, cell, 0); break;
+            case VF_CMD_BOXH:  exec_box(&c, cell, 1); break;
+            case VF_CMD_LINE:  exec_line3d(&c, cell); break;
+            case VF_CMD_RING:  exec_ring(&c, cell); break;
+            case VF_CMD_CLEAR: exec_box(&c, VF_ST_AIR, 0); break;
+            case VF_CMD_TP: {
+                float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+                if (vf_cmd_resolve_f32(c.x0, c.y0, c.z0, c.f0, c.c0_mode, &tx, &ty, &tz)) {
+                    g_phys.tiles[0].px[0] = g_phys.tiles[0].prev_px[0] = tx;
+                    g_phys.tiles[0].py[0] = g_phys.tiles[0].prev_py[0] = ty;
+                    g_phys.tiles[0].pz[0] = g_phys.tiles[0].prev_pz[0] = tz;
+                    g_phys.tiles[0].vx[0] = g_phys.tiles[0].vy[0] = g_phys.tiles[0].vz[0] = 0.0f;
+                    if (c.meta & 1u) { g_last_yaw = u32_to_f32((uint32_t)c.x1); g_last_pitch = u32_to_f32((uint32_t)c.y1); }
+                }
+                break;
+            }
+            case VF_CMD_TIME:  vf_stone_set_time_u(u32_to_f32(c.aux)); break;
+            case VF_CMD_MODE:
+                if (c.meta == 0u) g_creative_mode = 0;
+                else if (c.meta == 1u) g_creative_mode = 1;
+                else if (c.meta == 2u) g_phys.tiles[0].flags[0] |= VF_BODY_FLAG_FLY;
+                else if (c.meta == 3u) g_phys.tiles[0].flags[0] &= ~VF_BODY_FLAG_FLY;
+                break;
+            case VF_CMD_RS:         exec_rs_cfg(&c); break;
+            case VF_CMD_DRUM:       exec_drum_cmd(&c, 0); break;
+            case VF_CMD_DRUM_OP:    exec_drum_cmd(&c, 1); break;
+            case VF_CMD_TICK:
+                batch_commit();
+                for (uint32_t t = 0u; t < c.aux; ++t) {
+                    vf_subspace_step_imu(); rs_step_world(); vf_subspace_step_couplers();
+                    vf_subspace_step_aero(1.0f / 64.0f); vf_body_step_all(1.0f / 64.0f);
+                }
+                break;
+            case VF_CMD_ASSERT_SIG: exec_assert_sig(&c); break;
+            case VF_CMD_ASSERT_BLK: exec_assert_blk(&c); break;
+            case VF_CMD_BODY_DETACH: {
+                batch_commit();
+                uint16_t nb = vf_body_detach_from_anchor(c.x0, c.y0, c.z0);
+                if (nb > 0u) vf_cmd_outf("OK body_id=%u\n", (unsigned)nb);
+                else         vf_cmd_outf("ERR: body_detach failed\n");
+                break;
+            }
+            case VF_CMD_BODY_DRYDOCK: (void)vf_body_set_drydock(c.blk_id, (int)c.meta); break;
+            case VF_CMD_BODY_ROT:
+                (void)vf_body_set_rot_euler(c.blk_id, u32_to_f32((uint32_t)c.x0),
+                                            u32_to_f32((uint32_t)c.y0), u32_to_f32((uint32_t)c.z0));
+                break;
+            case VF_CMD_BODY_SET:
+                batch_commit();
+                set_block_body((uint16_t)c.aux, c.x0, c.y0, c.z0, cell);
+                vf_body_recompute_bounds_mass((uint16_t)c.aux);
+                break;
+            case VF_CMD_ASSERT_BODY: exec_assert_body(&c); break;
+            case VF_CMD_HELM: {
+                batch_commit();
+                uint16_t nid = (c.meta & 1u) ? vf_rs_find(&g_rs, c.blk_id, c.x0, c.y0, c.z0)
+                                             : vf_rs_find(&g_rs, 0u, c.x0, c.y0, c.z0);
+                if (nid == VF_RS_NONE && !(c.meta & 1u)) {
+                    for (uint16_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+                        if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_HELM &&
+                            g_rs.wx[i] == c.x0 && g_rs.wy[i] == c.y0 && g_rs.wz[i] == c.z0) { nid = i; break; }
+                    }
+                }
+                if (nid != VF_RS_NONE && g_rs.kind[nid] == VF_RS_KIND_HELM) {
+                    uint32_t m = c.aux;
+                    vf_rs_helm_set_inputs(&g_rs, nid,
+                        (uint8_t)(m & 1u), (uint8_t)((m >> 1u) & 1u), (uint8_t)((m >> 2u) & 1u), (uint8_t)((m >> 3u) & 1u),
+                        (uint8_t)((m >> 4u) & 1u), (uint8_t)((m >> 5u) & 1u), (uint8_t)((m >> 6u) & 1u), (uint8_t)((m >> 7u) & 1u));
+                }
+                break;
+            }
+            case VF_CMD_QUERY_POS:
+            case VF_CMD_QUERY_HIT:
+            case VF_CMD_QUERY_GET:
+            case VF_CMD_QUERY_RS:
+            case VF_CMD_BODY_LIST:
+            case VF_CMD_HELP:
+                batch_commit();
+                vf_cmd_exec_query(&c);
+                break;
+            default: break;
+        }
+        if (c.reply_slot >= 0 && !vf_cmd_reply_emitted()) vf_cmd_outf("OK\n");
+        vf_cmd_set_reply_slot(-1);
+        executed++;
+        head = atomic_load_explicit(&r->head, memory_order_acquire);
+    }
+    batch_commit();
+    return executed;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_cmd_io.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_cmd.h"
+#include "vf_app_internal.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#endif
+
+extern char **environ;
+
+#define VF_SOCK_MAX_CLIENTS 8
+#define VF_PY_MAX_PROCS     4
+
+typedef struct vf_sock_client_s {
+    int    fd;
+    char   lbuf[1024];
+    size_t lpos;
+} vf_sock_client_t;
+
+typedef struct vf_py_proc_s {
+    pid_t  pid;
+    int    pipe_fd;
+    char   lbuf[256];
+    size_t lpos;
+} vf_py_proc_t;
+
+static vf_cmd_ring_t    g_cmd_ring;
+static atomic_flag      g_cmd_push_lock = ATOMIC_FLAG_INIT;
+static atomic_flag      g_sock_lock     = ATOMIC_FLAG_INIT;
+static int              g_cmd_atexit_reg = 0;
+static int              g_cmd_inited = 0;
+static int              g_fifo_fd    = -1;
+static int              g_sock_fd    = -1;
+static int              g_wake_fd    = -1;
+static int              g_ep_fd      = -1;
+static int              g_out_fd     = -1;
+static pthread_t        g_io_thread;
+static int              g_io_running = 0;
+static _Atomic int      g_io_stop    = 0;
+
+static vf_sock_client_t g_clients[VF_SOCK_MAX_CLIENTS];
+static vf_py_proc_t     g_py_procs[VF_PY_MAX_PROCS];
+
+static _Thread_local int8_t g_tl_reply_slot    = -1;
+static _Thread_local int    g_tl_reply_emitted = 0;
+
+vf_cmd_ring_t *vf_cmd_ring_ptr(void) { return &g_cmd_ring; }
+
+void vf_cmd_set_reply_slot(int8_t slot) {
+    g_tl_reply_slot = slot;
+    g_tl_reply_emitted = 0;
+}
+
+int vf_cmd_reply_emitted(void) { return g_tl_reply_emitted; }
+
+static void sock_send_slot(int8_t slot, const char *buf, size_t len) {
+    if (slot < 0 || slot >= VF_SOCK_MAX_CLIENTS || len == 0u) return;
+    while (atomic_flag_test_and_set_explicit(&g_sock_lock, memory_order_acquire)) {}
+    int fd = g_clients[slot].fd;
+    if (fd >= 0) {
+        ssize_t sr = send(fd, buf, len, MSG_NOSIGNAL);
+        (void)sr;
+    }
+    atomic_flag_clear_explicit(&g_sock_lock, memory_order_release);
+}
+
+void vf_cmd_outf(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    size_t len = (size_t)((n < (int)sizeof(buf)) ? n : (int)sizeof(buf) - 1);
+    (void)fwrite(buf, 1u, len, stdout);
+    fflush(stdout);
+    if (g_out_fd >= 0) {
+        ssize_t wr = write(g_out_fd, buf, len);
+        (void)wr;
+    }
+    vf_console_log_append(buf);
+    if (g_tl_reply_slot >= 0) {
+        sock_send_slot(g_tl_reply_slot, buf, len);
+        g_tl_reply_emitted = 1;
+    }
+}
+
+int vf_cmd_push_raw(const vf_cmd_t *cmd) {
+    if (!cmd) return -1;
+    while (atomic_flag_test_and_set_explicit(&g_cmd_push_lock, memory_order_acquire)) {}
+    uint32_t head = atomic_load_explicit(&g_cmd_ring.head, memory_order_relaxed);
+    uint32_t tail = atomic_load_explicit(&g_cmd_ring.tail, memory_order_acquire);
+    if ((head - tail) >= VF_CMD_RING_CAP) {
+        atomic_flag_clear_explicit(&g_cmd_push_lock, memory_order_release);
+        return -1;
+    }
+    g_cmd_ring.slots[head & VF_CMD_RING_MASK] = *cmd;
+    atomic_store_explicit(&g_cmd_ring.head, head + 1u, memory_order_release);
+    atomic_flag_clear_explicit(&g_cmd_push_lock, memory_order_release);
+    return 0;
+}
+
+int vf_cmd_exec_file_ex(const char *path, int depth, int8_t reply_slot) {
+    if (!path || !*path || depth > 8) return -1;
+    FILE *f = fopen(path, "r");
+    if (!f && path[0] != '/') {
+        char alt[512];
+        snprintf(alt, sizeof(alt), "../%s", path);
+        f = fopen(alt, "r");
+    }
+    if (!f) {
+        vf_cmd_outf("[FAIL] run: cannot open %s\n", path);
+        return -1;
+    }
+    char buf[1024];
+    int rc = 0;
+    while (fgets(buf, sizeof(buf), f)) {
+        if (vf_cmd_parse_line_ex(buf, depth + 1, reply_slot) < 0) rc = -1;
+    }
+    fclose(f);
+    return rc;
+}
+
+int vf_cmd_exec_file_depth(const char *path, int depth) {
+    return vf_cmd_exec_file_ex(path, depth, -1);
+}
+
+int vf_cmd_exec_line(const char *line) { return vf_cmd_parse_line_ex(line, 0, -1); }
+int vf_cmd_exec_file(const char *path) { return vf_cmd_exec_file_ex(path, 0, -1); }
+
+static void py_reap_nonblock(void) {
+    for (int i = 0; i < VF_PY_MAX_PROCS; ++i) {
+        if (g_py_procs[i].pid > 0) {
+            int st = 0;
+            pid_t r = waitpid(g_py_procs[i].pid, &st, WNOHANG);
+            if (r > 0) {
+                g_py_procs[i].pid = 0;
+                if (g_py_procs[i].pipe_fd >= 0) {
+#ifdef __linux__
+                    if (g_ep_fd >= 0) (void)epoll_ctl(g_ep_fd, EPOLL_CTL_DEL, g_py_procs[i].pipe_fd, NULL);
+#endif
+                    close(g_py_procs[i].pipe_fd);
+                    g_py_procs[i].pipe_fd = -1;
+                }
+                g_py_procs[i].lpos = 0u;
+            }
+        }
+    }
+}
+
+int vf_cmd_spawn_py(const char *script, char *const args[], int nargs) {
+    if (!script || !*script) { vf_cmd_outf("ERR: py requires script name\n"); return -1; }
+    size_t slen = strlen(script);
+    if (slen == 0u || slen >= 64u) { vf_cmd_outf("ERR: py invalid script name\n"); return -1; }
+    for (size_t i = 0u; i < slen; ++i) {
+        unsigned char ch = (unsigned char)script[i];
+        if (!isalnum(ch) && ch != '_' && ch != '-') {
+            vf_cmd_outf("ERR: py script name '%s' contains forbidden chars\n", script);
+            return -1;
+        }
+    }
+    char path[256];
+    snprintf(path, sizeof(path), "scripts/%s.py", script);
+    if (access(path, R_OK) != 0) {
+        snprintf(path, sizeof(path), "../scripts/%s.py", script);
+        if (access(path, R_OK) != 0) {
+            vf_cmd_outf("ERR: py script '%s' not found in scripts/\n", script);
+            return -1;
+        }
+    }
+    py_reap_nonblock();
+    int slot = -1;
+    for (int i = 0; i < VF_PY_MAX_PROCS; ++i) {
+        if (g_py_procs[i].pid == 0 && g_py_procs[i].pipe_fd < 0) { slot = i; break; }
+    }
+    if (slot < 0) {
+        vf_cmd_outf("ERR: py process limit (%d) reached\n", VF_PY_MAX_PROCS);
+        return -1;
+    }
+
+    int pfd[2] = { -1, -1 };
+    if (pipe(pfd) != 0) { vf_cmd_outf("ERR: py pipe failed\n"); return -1; }
+    (void)fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+    (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&fa, pfd[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    posix_spawn_file_actions_addclose(&fa, pfd[1]);
+
+    char *argv[20];
+    int ac = 0;
+    argv[ac++] = "python3";
+    argv[ac++] = path;
+    for (int i = 0; i < nargs && ac < 19; ++i) argv[ac++] = args[i];
+    argv[ac] = NULL;
+
+    char *envp[128];
+    int ec = 0;
+    static char s_sock_env[] = "VOXELFLOW_SOCK=" VF_CMD_SOCK_PATH;
+    if (environ) {
+        for (int i = 0; environ[i] && ec < 126; ++i) {
+            if (strncmp(environ[i], "VOXELFLOW_SOCK=", 15u) != 0) envp[ec++] = environ[i];
+        }
+    }
+    envp[ec++] = s_sock_env;
+    envp[ec]   = NULL;
+
+    pid_t pid = 0;
+    int rc = posix_spawnp(&pid, "python3", &fa, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+    if (rc != 0) {
+        close(pfd[0]);
+        vf_cmd_outf("ERR: py spawn failed (%d)\n", rc);
+        return -1;
+    }
+    g_py_procs[slot].pid     = pid;
+    g_py_procs[slot].pipe_fd = pfd[0];
+    g_py_procs[slot].lpos    = 0u;
+#ifdef __linux__
+    if (g_ep_fd >= 0) {
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN | EPOLLHUP;
+        ev.data.fd = pfd[0];
+        (void)epoll_ctl(g_ep_fd, EPOLL_CTL_ADD, pfd[0], &ev);
+    }
+#endif
+    vf_cmd_outf("OK: py '%s' started (pid=%d)\n", script, (int)pid);
+    return 0;
+}
+
+#ifdef __linux__
+static void close_sock_client(int slot) {
+    while (atomic_flag_test_and_set_explicit(&g_sock_lock, memory_order_acquire)) {}
+    int fd = g_clients[slot].fd;
+    g_clients[slot].fd = -1;
+    g_clients[slot].lpos = 0u;
+    atomic_flag_clear_explicit(&g_sock_lock, memory_order_release);
+    if (fd >= 0) {
+        if (g_ep_fd >= 0) (void)epoll_ctl(g_ep_fd, EPOLL_CTL_DEL, fd, NULL);
+        close(fd);
+    }
+}
+
+static void handle_sock_accept(void) {
+    for (;;) {
+        int cfd = accept(g_sock_fd, NULL, NULL);
+        if (cfd < 0) break;
+        (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
+        (void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
+        int slot = -1;
+        while (atomic_flag_test_and_set_explicit(&g_sock_lock, memory_order_acquire)) {}
+        for (int i = 0; i < VF_SOCK_MAX_CLIENTS; ++i) {
+            if (g_clients[i].fd < 0) { g_clients[i].fd = cfd; g_clients[i].lpos = 0u; slot = i; break; }
+        }
+        atomic_flag_clear_explicit(&g_sock_lock, memory_order_release);
+        if (slot < 0) {
+            close(cfd);
+            continue;
+        }
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN | EPOLLHUP | EPOLLERR;
+        ev.data.fd = cfd;
+        (void)epoll_ctl(g_ep_fd, EPOLL_CTL_ADD, cfd, &ev);
+    }
+}
+
+static void dispatch_sock_line(int slot, const char *line) {
+    vf_cmd_set_reply_slot((int8_t)slot);
+    uint32_t before = atomic_load_explicit(&g_cmd_ring.head, memory_order_relaxed);
+    int rc = vf_cmd_parse_line_ex(line, 0, (int8_t)slot);
+    uint32_t after = atomic_load_explicit(&g_cmd_ring.head, memory_order_relaxed);
+    if (rc < 0) {
+        if (!vf_cmd_reply_emitted()) vf_cmd_outf("ERR: invalid command\n");
+    } else if (after == before) {
+        /* Immediate IO-side command (pal, empty, py, run) finished without queuing */
+        if (!vf_cmd_reply_emitted()) vf_cmd_outf("OK\n");
+    }
+    vf_cmd_set_reply_slot(-1);
+}
+
+static void *cmd_io_worker(void *arg) {
+    (void)arg;
+    char lbuf[4096];
+    size_t lpos = 0u;
+    struct epoll_event evs[16];
+    while (!atomic_load_explicit(&g_io_stop, memory_order_acquire)) {
+        int nfds = epoll_wait(g_ep_fd, evs, 16, 200);
+        py_reap_nonblock();
+        if (nfds < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int i = 0; i < nfds; ++i) {
+            int fd = evs[i].data.fd;
+            if (fd == g_wake_fd) {
+                uint64_t sink = 0u;
+                ssize_t r = read(g_wake_fd, &sink, sizeof(sink));
+                (void)r;
+                break;
+            }
+            if (fd == g_sock_fd) {
+                handle_sock_accept();
+                continue;
+            }
+            if (fd == g_fifo_fd) {
+                if (evs[i].events & (EPOLLERR | EPOLLHUP)) continue;
+                char tmp[1024];
+                for (;;) {
+                    ssize_t n = read(g_fifo_fd, tmp, sizeof(tmp));
+                    if (n <= 0) break;
+                    for (ssize_t k = 0; k < n; ++k) {
+                        if (tmp[k] == '\n') {
+                            lbuf[lpos] = '\0';
+                            if (lpos > 0u) (void)vf_cmd_exec_line(lbuf);
+                            lpos = 0u;
+                        } else if (lpos + 1u < sizeof(lbuf)) {
+                            lbuf[lpos++] = tmp[k];
+                        }
+                    }
+                }
+                continue;
+            }
+            /* Check AF_UNIX clients */
+            int handled = 0;
+            for (int c = 0; c < VF_SOCK_MAX_CLIENTS; ++c) {
+                if (g_clients[c].fd != fd) continue;
+                handled = 1;
+                char tmp[512];
+                int closed = 0;
+                for (;;) {
+                    ssize_t n = recv(fd, tmp, sizeof(tmp), MSG_DONTWAIT);
+                    if (n < 0) {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        closed = 1; break;
+                    }
+                    if (n == 0) { closed = 1; break; }
+                    for (ssize_t k = 0; k < n; ++k) {
+                        if (tmp[k] == '\n') {
+                            g_clients[c].lbuf[g_clients[c].lpos] = '\0';
+                            if (g_clients[c].lpos > 0u) dispatch_sock_line(c, g_clients[c].lbuf);
+                            g_clients[c].lpos = 0u;
+                        } else if (g_clients[c].lpos + 1u < sizeof(g_clients[c].lbuf)) {
+                            g_clients[c].lbuf[g_clients[c].lpos++] = tmp[k];
+                        }
+                    }
+                }
+                if (closed || (evs[i].events & (EPOLLHUP | EPOLLERR))) close_sock_client(c);
+                break;
+            }
+            if (handled) continue;
+            /* Check python child stdout/stderr pipes */
+            for (int p = 0; p < VF_PY_MAX_PROCS; ++p) {
+                if (g_py_procs[p].pipe_fd != fd) continue;
+                char tmp[256];
+                int eof = 0;
+                for (;;) {
+                    ssize_t n = read(fd, tmp, sizeof(tmp));
+                    if (n < 0) { if (errno != EAGAIN && errno != EWOULDBLOCK) eof = 1; break; }
+                    if (n == 0) { eof = 1; break; }
+                    for (ssize_t k = 0; k < n; ++k) {
+                        if (tmp[k] == '\n') {
+                            g_py_procs[p].lbuf[g_py_procs[p].lpos] = '\0';
+                            if (g_py_procs[p].lpos > 0u) vf_cmd_outf("[PY] %s\n", g_py_procs[p].lbuf);
+                            g_py_procs[p].lpos = 0u;
+                        } else if (g_py_procs[p].lpos + 1u < sizeof(g_py_procs[p].lbuf)) {
+                            g_py_procs[p].lbuf[g_py_procs[p].lpos++] = tmp[k];
+                        }
+                    }
+                }
+                if (eof) {
+                    if (g_py_procs[p].lpos > 0u) {
+                        g_py_procs[p].lbuf[g_py_procs[p].lpos] = '\0';
+                        vf_cmd_outf("[PY] %s\n", g_py_procs[p].lbuf);
+                        g_py_procs[p].lpos = 0u;
+                    }
+                    (void)epoll_ctl(g_ep_fd, EPOLL_CTL_DEL, fd, NULL);
+                    close(fd);
+                    g_py_procs[p].pipe_fd = -1;
+                    py_reap_nonblock();
+                }
+                break;
+            }
+        }
+    }
+    return NULL;
+}
+#endif
+
+int vf_cmd_init(void) {
+    if (g_cmd_inited) return 0;
+    atomic_init(&g_cmd_ring.head, 0u);
+    atomic_init(&g_cmd_ring.tail, 0u);
+    vf_cmd_reset_palette();
+    atomic_store_explicit(&g_io_stop, 0, memory_order_release);
+    for (int i = 0; i < VF_SOCK_MAX_CLIENTS; ++i) { g_clients[i].fd = -1; g_clients[i].lpos = 0u; }
+    for (int i = 0; i < VF_PY_MAX_PROCS; ++i)     { g_py_procs[i].pid = 0; g_py_procs[i].pipe_fd = -1; g_py_procs[i].lpos = 0u; }
+
+#ifdef __linux__
+    (void)mkfifo(VF_CMD_FIFO_PATH, 0666);
+    g_fifo_fd = open(VF_CMD_FIFO_PATH, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    g_wake_fd = eventfd(0u, EFD_NONBLOCK | EFD_CLOEXEC);
+    g_ep_fd   = epoll_create1(EPOLL_CLOEXEC);
+    g_out_fd  = open(VF_CMD_OUT_PATH, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0666);
+
+    /* Create AF_UNIX SOCK_STREAM server at /tmp/voxelflow.sock */
+    g_sock_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (g_sock_fd >= 0) {
+        struct sockaddr_un addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", VF_CMD_SOCK_PATH);
+        (void)unlink(VF_CMD_SOCK_PATH);
+        if (bind(g_sock_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(g_sock_fd, 8) == 0) {
+            (void)chmod(VF_CMD_SOCK_PATH, 0666);
+        } else {
+            close(g_sock_fd);
+            g_sock_fd = -1;
+        }
+    }
+
+    if (g_wake_fd >= 0 && g_ep_fd >= 0) {
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN; ev.data.fd = g_wake_fd;
+        (void)epoll_ctl(g_ep_fd, EPOLL_CTL_ADD, g_wake_fd, &ev);
+        if (g_fifo_fd >= 0) {
+            ev.events = EPOLLIN; ev.data.fd = g_fifo_fd;
+            (void)epoll_ctl(g_ep_fd, EPOLL_CTL_ADD, g_fifo_fd, &ev);
+        }
+        if (g_sock_fd >= 0) {
+            ev.events = EPOLLIN; ev.data.fd = g_sock_fd;
+            (void)epoll_ctl(g_ep_fd, EPOLL_CTL_ADD, g_sock_fd, &ev);
+        }
+        if (pthread_create(&g_io_thread, NULL, cmd_io_worker, NULL) == 0) {
+            g_io_running = 1;
+        }
+    }
+#endif
+    if (!g_cmd_atexit_reg) {
+        atexit(vf_cmd_shutdown);
+        g_cmd_atexit_reg = 1;
+    }
+    g_cmd_inited = 1;
+    return 0;
+}
+
+void vf_cmd_shutdown(void) {
+    if (!g_cmd_inited) return;
+    atomic_store_explicit(&g_io_stop, 1, memory_order_release);
+#ifdef __linux__
+    if (g_wake_fd >= 0) { uint64_t one = 1u; ssize_t wr = write(g_wake_fd, &one, sizeof(one)); (void)wr; }
+    if (g_io_running) { pthread_join(g_io_thread, NULL); g_io_running = 0; }
+    for (int i = 0; i < VF_SOCK_MAX_CLIENTS; ++i) {
+        if (g_clients[i].fd >= 0) { close(g_clients[i].fd); g_clients[i].fd = -1; }
+    }
+    for (int i = 0; i < VF_PY_MAX_PROCS; ++i) {
+        if (g_py_procs[i].pipe_fd >= 0) { close(g_py_procs[i].pipe_fd); g_py_procs[i].pipe_fd = -1; }
+        if (g_py_procs[i].pid > 0) { (void)waitpid(g_py_procs[i].pid, NULL, WNOHANG); g_py_procs[i].pid = 0; }
+    }
+    if (g_sock_fd >= 0) { close(g_sock_fd); g_sock_fd = -1; (void)unlink(VF_CMD_SOCK_PATH); }
+    if (g_ep_fd >= 0)   { close(g_ep_fd);   g_ep_fd   = -1; }
+    if (g_wake_fd >= 0) { close(g_wake_fd); g_wake_fd = -1; }
+    if (g_fifo_fd >= 0) { close(g_fifo_fd); g_fifo_fd = -1; }
+    if (g_out_fd >= 0)  { close(g_out_fd);  g_out_fd  = -1; }
+#endif
+    g_cmd_inited = 0;
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_cmd_parse.c">
+#include "vf_cmd.h"
+#include "vf_app_internal.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ============================================================================
+ * VoxelFlow 8D-3 — Command Line, Smart Coords (~, ^, @hit, @place) & Palette Parser
+ *  - Pure token parsing only; smart coords are resolved strictly on main tick
+ * ============================================================================ */
+
+static uint16_t g_pal_blk[256];
+static uint8_t  g_pal_meta[256];
+static uint8_t  g_pal_set[256];
+
+void vf_cmd_reset_palette(void) {
+    memset(g_pal_set, 0, sizeof(g_pal_set));
+}
+
+static uint32_t f32_to_u32(float v) {
+    uint32_t u = 0u;
+    memcpy(&u, &v, sizeof(u));
+    return u;
+}
+
+static int parse_i32(const char *s, int32_t *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 0);
+    if (end == s || *end != '\0') return 0;
+    *out = (int32_t)v;
+    return 1;
+}
+
+static int parse_f32(const char *s, float *out) {
+    if (!s || !*s) return 0;
+    char *end = NULL;
+    float v = strtof(s, &end);
+    if (end == s || *end != '\0') return 0;
+    *out = v;
+    return 1;
+}
+
+static int parse_coord3(char *const tok[], int ntok, int *io_idx, int is_float,
+                        int32_t *ox, int32_t *oy, int32_t *oz, float of[3], uint8_t *omode)
+{
+    int idx = *io_idx;
+    if (idx >= ntok) return 0;
+    of[0] = of[1] = of[2] = 0.0f;
+    *ox = *oy = *oz = 0;
+    *omode = VF_CM_ABS;
+
+    if (strcmp(tok[idx], "@hit") == 0) {
+        *omode = VF_CM_HIT;
+        *io_idx = idx + 1;
+        return 1;
+    }
+    if (strcmp(tok[idx], "@place") == 0) {
+        *omode = VF_CM_PLACE;
+        *io_idx = idx + 1;
+        return 1;
+    }
+    if (idx + 3 > ntok) return 0;
+
+    int carets = 0;
+    for (int a = 0; a < 3; ++a) {
+        if (tok[idx + a][0] == '^') carets++;
+    }
+    if (carets > 0 && carets < 3) {
+        vf_cmd_outf("ERR: cannot mix ^ local coords with abs/rel coords\n");
+        return 0;
+    }
+    if (carets == 3) {
+        for (int a = 0; a < 3; ++a) {
+            const char *s = tok[idx + a] + 1;
+            if (*s == '\0') { of[a] = 0.0f; }
+            else if (!parse_f32(s, &of[a])) return 0;
+        }
+        *omode = VF_CM_LOCAL;
+        *io_idx = idx + 3;
+        return 1;
+    }
+
+    int32_t iv[3] = { 0, 0, 0 };
+    uint8_t mode = 0u;
+    for (int a = 0; a < 3; ++a) {
+        const char *s = tok[idx + a];
+        if (s[0] == '~') {
+            mode |= (uint8_t)VF_CM_AXIS_REL(a);
+            if (s[1] == '\0') { of[a] = 0.0f; }
+            else if (!parse_f32(s + 1, &of[a])) return 0;
+        } else if (is_float) {
+            float fv = 0.0f;
+            if (!parse_f32(s, &fv)) return 0;
+            iv[a] = (int32_t)f32_to_u32(fv);
+        } else {
+            if (!parse_i32(s, &iv[a])) return 0;
+        }
+    }
+    *ox = iv[0]; *oy = iv[1]; *oz = iv[2];
+    *omode = mode;
+    *io_idx = idx + 3;
+    return 1;
+}
+
+static int cmd_resolve_block(const char *tok, uint16_t *out_blk, uint8_t *out_meta) {
+    if (!tok || !*tok) return 0;
+    char name[96];
+    uint8_t meta = 0u;
+    const char *colon = strchr(tok, ':');
+    if (colon) {
+        size_t nlen = (size_t)(colon - tok);
+        if (nlen == 0u || nlen >= sizeof(name)) return 0;
+        memcpy(name, tok, nlen);
+        name[nlen] = '\0';
+        int32_t mv = 0;
+        if (!parse_i32(colon + 1, &mv)) return 0;
+        meta = (uint8_t)(mv & 15);
+    } else {
+        size_t nlen = strlen(tok);
+        if (nlen >= sizeof(name)) return 0;
+        memcpy(name, tok, nlen + 1u);
+    }
+
+    if (out_meta) *out_meta = meta;
+    if (name[0] >= '0' && name[0] <= '9') {
+        int32_t id = 0;
+        if (!parse_i32(name, &id) || id < 0 || id > 4095) return 0;
+        *out_blk = (uint16_t)id;
+        return 1;
+    }
+    if (name[1] == '\0') {
+        if (g_pal_set[(uint8_t)name[0]]) {
+            *out_blk = g_pal_blk[(uint8_t)name[0]];
+            if (out_meta && !colon) *out_meta = g_pal_meta[(uint8_t)name[0]];
+            return 1;
+        }
+        switch (name[0]) {
+            case 's': *out_blk = VF_ST_STONE; return 1;
+            case 'c': *out_blk = VF_ST_COBBLE; return 1;
+            case 'a': case '.': case '_': *out_blk = VF_ST_AIR; return 1;
+            case 'b': *out_blk = find_blk_by_name("redstone_bus"); return (*out_blk != VF_ST_AIR);
+            case 'l': *out_blk = find_blk_by_name("lever"); return (*out_blk != VF_ST_AIR);
+            case 'r': *out_blk = find_blk_by_name("redstone_wire"); return (*out_blk != VF_ST_AIR);
+            default: break;
+        }
+    }
+    if (strcmp(name, "air") == 0) { *out_blk = VF_ST_AIR; return 1; }
+    if (strcmp(name, "stone") == 0) { *out_blk = VF_ST_STONE; return 1; }
+    if (strcmp(name, "dirt") == 0) { *out_blk = VF_ST_DIRT; return 1; }
+    if (strcmp(name, "cobblestone") == 0 || strcmp(name, "cobble") == 0) {
+        *out_blk = VF_ST_COBBLE; return 1;
+    }
+    uint16_t id = find_blk_by_name(name);
+    if (id != VF_ST_AIR) { *out_blk = id; return 1; }
+    return 0;
+}
+
+static int cmd_exec_map(int32_t y, int32_t x0, int32_t z0, const char *grid, int8_t reply_slot) {
+    int32_t col = 0, row = 0;
+    for (size_t i = 0u; grid[i] != '\0'; ) {
+        char ch = grid[i];
+        if (ch == '/') { row++; col = 0; i++; continue; }
+        if (ch == '.') { col++; i++; continue; }
+        size_t j = i + 1u;
+        while (grid[j] == ch) j++;
+        int32_t run = (int32_t)(j - i);
+        uint16_t bid = VF_ST_AIR;
+        uint8_t  meta = 0u;
+        if (ch == '_') {
+            bid = VF_ST_AIR;
+        } else if (g_pal_set[(uint8_t)ch]) {
+            bid  = g_pal_blk[(uint8_t)ch];
+            meta = g_pal_meta[(uint8_t)ch];
+        } else {
+            char one[2] = { ch, '\0' };
+            if (!cmd_resolve_block(one, &bid, &meta)) {
+                vf_cmd_outf("[FAIL] map: unknown palette char '%c'\n", ch);
+                return -1;
+            }
+        }
+        vf_cmd_t c;
+        memset(&c, 0, sizeof(c));
+        c.op = (run > 1) ? VF_CMD_BOX : VF_CMD_SET;
+        c.meta = meta; c.blk_id = bid;
+        c.x0 = x0 + col; c.y0 = y; c.z0 = z0 + row;
+        c.x1 = x0 + col + run - 1; c.y1 = y; c.z1 = z0 + row;
+        c.reply_slot = reply_slot;
+        if (vf_cmd_push_raw(&c) != 0) return -1;
+        col += run;
+        i = j;
+    }
+    return 0;
+}
+
+int vf_cmd_parse_line_ex(const char *line, int depth, int8_t reply_slot) {
+    if (!line) return 0;
+    char buf[1024];
+    size_t len = 0u;
+    while (line[len] && line[len] != '\r' && line[len] != '\n' && len + 1u < sizeof(buf)) {
+        buf[len] = line[len];
+        len++;
+    }
+    buf[len] = '\0';
+
+    char *tok[32];
+    int ntok = 0;
+    char *p = buf;
+    while (*p && ntok < 32) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p || *p == '#' || (p[0] == '/' && p[1] == '/')) break;
+        tok[ntok++] = p;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        if (*p) *p++ = '\0';
+    }
+    if (ntok == 0) return 0;
+
+    const char *op = tok[0];
+    if (op[0] == '/' && op[1] != '\0') op++;
+
+    vf_cmd_t c;
+    memset(&c, 0, sizeof(c));
+    c.reply_slot = reply_slot;
+
+    if (strcmp(op, "pal") == 0) {
+        for (int i = 1; i < ntok; ++i) {
+            char *eq = strchr(tok[i], '=');
+            if (!eq || eq == tok[i] || eq[1] == '\0') return -1;
+            uint8_t key = (uint8_t)tok[i][0];
+            uint16_t bid = 0u; uint8_t meta = 0u;
+            if (!cmd_resolve_block(eq + 1, &bid, &meta)) {
+                vf_cmd_outf("[FAIL] pal: unknown block '%s'\n", eq + 1);
+                return -1;
+            }
+            g_pal_blk[key] = bid; g_pal_meta[key] = meta; g_pal_set[key] = 1u;
+        }
+        return 0;
+    }
+    if (strcmp(op, "map") == 0 && ntok >= 5) {
+        int32_t y = 0, x0 = 0, z0 = 0;
+        if (!parse_i32(tok[1], &y) || !parse_i32(tok[2], &x0) || !parse_i32(tok[3], &z0)) return -1;
+        return cmd_exec_map(y, x0, z0, tok[4], reply_slot);
+    }
+    if (strcmp(op, "run") == 0 && ntok >= 2) {
+        return vf_cmd_exec_file_ex(tok[1], depth, reply_slot);
+    }
+    if (strcmp(op, "py") == 0 && ntok >= 2) {
+        return vf_cmd_spawn_py(tok[1], (ntok > 2) ? &tok[2] : NULL, ntok - 2);
+    }
+    if (strcmp(op, "pos") == 0)  { c.op = VF_CMD_QUERY_POS;  return vf_cmd_push_raw(&c); }
+    if (strcmp(op, "hit") == 0)  { c.op = VF_CMD_QUERY_HIT;  return vf_cmd_push_raw(&c); }
+    if (strcmp(op, "help") == 0) { c.op = VF_CMD_HELP;       return vf_cmd_push_raw(&c); }
+    if (strcmp(op, "body") == 0 && ntok >= 2 && strcmp(tok[1], "list") == 0) {
+        c.op = VF_CMD_BODY_LIST; return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "get") == 0 && ntok >= 2) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        c.op = VF_CMD_QUERY_GET;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "set") == 0 && ntok >= 3) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok || !cmd_resolve_block(tok[idx], &c.blk_id, &c.meta)) return -1;
+        if (idx + 1 < ntok) {
+            int32_t mv = 0;
+            if (!parse_i32(tok[idx + 1], &mv)) return -1;
+            c.meta = (uint8_t)(mv & 15);
+        }
+        c.op = VF_CMD_SET;
+        return vf_cmd_push_raw(&c);
+    }
+    if ((strcmp(op, "box") == 0 || strcmp(op, "boxh") == 0 || strcmp(op, "line") == 0) && ntok >= 4) {
+        int idx = 1;
+        c.op = (op[0] == 'l') ? VF_CMD_LINE : ((op[3] == 'h') ? VF_CMD_BOXH : VF_CMD_BOX);
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x1, &c.y1, &c.z1, c.f1, &c.c1_mode)) return -1;
+        if (idx >= ntok || !cmd_resolve_block(tok[idx], &c.blk_id, &c.meta)) return -1;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "clear") == 0 && ntok >= 3) {
+        int idx = 1;
+        c.op = VF_CMD_CLEAR;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x1, &c.y1, &c.z1, c.f1, &c.c1_mode)) return -1;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "ring") == 0 && ntok >= 4) {
+        int idx = 1;
+        c.op = VF_CMD_RING;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok || !parse_i32(tok[idx++], &c.x1)) return -1;
+        if (idx + 1 < ntok && parse_i32(tok[idx], &c.y1)) {
+            idx++;
+            if (!cmd_resolve_block(tok[idx], &c.blk_id, &c.meta)) return -1;
+        } else {
+            c.y1 = 1;
+            if (idx >= ntok || !cmd_resolve_block(tok[idx], &c.blk_id, &c.meta)) return -1;
+        }
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "tp") == 0 && ntok >= 2) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 1, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        c.op = VF_CMD_TP;
+        if (idx + 2 <= ntok) {
+            float yaw = 0.0f, pitch = 0.0f;
+            if (parse_f32(tok[idx], &yaw) && parse_f32(tok[idx + 1], &pitch)) {
+                c.meta = 1u; c.x1 = (int32_t)f32_to_u32(yaw); c.y1 = (int32_t)f32_to_u32(pitch);
+            }
+        }
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "time") == 0 && ntok >= 2) {
+        float u = 0.0f;
+        if (!parse_f32(tok[1], &u)) return -1;
+        c.op = VF_CMD_TIME; c.aux = f32_to_u32(u);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "mode") == 0 && ntok >= 2) {
+        c.op = VF_CMD_MODE;
+        if (strcmp(tok[1], "creative") == 0 || strcmp(tok[1], "1") == 0) c.meta = 1u;
+        else if (strcmp(tok[1], "fly") == 0) c.meta = 2u;
+        else if (strcmp(tok[1], "walk") == 0) c.meta = 3u;
+        else c.meta = 0u;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "rs") == 0 && ntok >= 2) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok) {
+            c.op = VF_CMD_QUERY_RS;
+            return vf_cmd_push_raw(&c);
+        }
+        int32_t prm = 0;
+        if (!parse_i32(tok[idx++], &prm)) return -1;
+        c.op = VF_CMD_RS; c.blk_id = (uint16_t)(prm & 0xFF);
+        if (idx < ntok && parse_i32(tok[idx++], &c.x1)) c.meta |= 1u;
+        if (idx < ntok && parse_i32(tok[idx++], &c.y1)) c.meta |= 2u;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "drum") == 0 && ntok >= 3) {
+        int idx = 1; int32_t pre = 0;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok || !parse_i32(tok[idx], &pre)) return -1;
+        c.op = VF_CMD_DRUM; c.blk_id = (uint16_t)pre;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "drum_op") == 0 && ntok >= 4) {
+        int idx = 1; int32_t row = 0; char *end = NULL;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx + 2 > ntok || !parse_i32(tok[idx], &row)) return -1;
+        unsigned long hx = strtoul(tok[idx + 1], &end, 16);
+        if (end == tok[idx + 1]) return -1;
+        c.op = VF_CMD_DRUM_OP; c.blk_id = (uint16_t)(row & 63); c.aux = (uint32_t)(hx & 0xFFFFu);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "tick") == 0 && ntok >= 2) {
+        int32_t n = 1;
+        if (!parse_i32(tok[1], &n) || n < 0) return -1;
+        c.op = VF_CMD_TICK; c.aux = (uint32_t)n;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "assert_sig") == 0 && ntok >= 3) {
+        int idx = 1; int32_t val = 0;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok || !parse_i32(tok[idx], &val)) return -1;
+        c.op = VF_CMD_ASSERT_SIG; c.aux = (uint32_t)(val & 0xFF);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "assert_blk") == 0 && ntok >= 3) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx >= ntok || !cmd_resolve_block(tok[idx], &c.blk_id, &c.meta)) return -1;
+        c.op = VF_CMD_ASSERT_BLK;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_detach") == 0 && ntok >= 2) {
+        int idx = 1;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        c.op = VF_CMD_BODY_DETACH;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_drydock") == 0 && ntok >= 3) {
+        int32_t bid = 0, on = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[2], &on)) return -1;
+        c.op = VF_CMD_BODY_DRYDOCK; c.blk_id = (uint16_t)bid; c.meta = (uint8_t)(on ? 1u : 0u);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_rot") == 0 && ntok >= 5) {
+        int32_t bid = 0; float yaw = 0.0f, pit = 0.0f, rol = 0.0f;
+        if (!parse_i32(tok[1], &bid) || !parse_f32(tok[2], &yaw) ||
+            !parse_f32(tok[3], &pit) || !parse_f32(tok[4], &rol)) return -1;
+        c.op = VF_CMD_BODY_ROT; c.blk_id = (uint16_t)bid;
+        c.x0 = (int32_t)f32_to_u32(yaw); c.y0 = (int32_t)f32_to_u32(pit); c.z0 = (int32_t)f32_to_u32(rol);
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "body_set") == 0 && ntok >= 6) {
+        int32_t bid = 0, mv = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[2], &c.x0) ||
+            !parse_i32(tok[3], &c.y0) || !parse_i32(tok[4], &c.z0)) return -1;
+        if (!cmd_resolve_block(tok[5], &c.blk_id, &c.meta)) return -1;
+        if (ntok >= 7 && parse_i32(tok[6], &mv)) c.meta = (uint8_t)(mv & 15);
+        c.op = VF_CMD_BODY_SET; c.aux = (uint32_t)bid;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "assert_body") == 0 && ntok >= 4) {
+        int32_t bid = 0, exp = 0;
+        if (!parse_i32(tok[1], &bid) || !parse_i32(tok[3], &exp)) return -1;
+        c.op = VF_CMD_ASSERT_BODY; c.blk_id = (uint16_t)bid; c.aux = (uint32_t)exp;
+        if (strcmp(tok[2], "active") == 0) c.meta = 0u;
+        else if (strcmp(tok[2], "blocks") == 0) c.meta = 1u;
+        else if (strcmp(tok[2], "angle") == 0) c.meta = 2u;
+        else return -1;
+        return vf_cmd_push_raw(&c);
+    }
+    if (strcmp(op, "helm") == 0 && ntok >= 10) {
+        int idx = 1; int32_t b = 0, bid = 0; uint32_t mask = 0u;
+        if (!parse_coord3(tok, ntok, &idx, 0, &c.x0, &c.y0, &c.z0, c.f0, &c.c0_mode)) return -1;
+        if (idx + 8 > ntok) return -1;
+        for (int i = 0; i < 8; ++i) { if (!parse_i32(tok[idx + i], &b)) return -1; if (b) mask |= (1u << i); }
+        idx += 8;
+        if (idx < ntok && parse_i32(tok[idx], &bid)) { c.meta = 1u; c.blk_id = (uint16_t)bid; }
+        c.op = VF_CMD_HELM; c.aux = mask;
+        return vf_cmd_push_raw(&c);
+    }
+    vf_cmd_outf("[FAIL] unknown command: %s\n", op);
+    return -1;
+}
+
+int vf_cmd_parse_line_depth(const char *line, int depth) {
+    return vf_cmd_parse_line_ex(line, depth, -1);
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_cmd_query.c">
+#include "vf_cmd.h"
+#include "vf_app_internal.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static float q_u32_to_f32(uint32_t u) {
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static void compute_local_basis(float left_out[3], float up_out[3], float fwd_out[3]) {
+    float yr = g_last_yaw * 0.0174532925f;
+    float pr = g_last_pitch * 0.0174532925f;
+    float cp = cosf(pr);
+    float sp = sinf(pr);
+    float sy = sinf(yr);
+    float cy = cosf(yr);
+
+    /* Forward matches update_raycast: (-sin(yr)*cos(pr), -sin(pr), cos(yr)*cos(pr)) */
+    fwd_out[0] = -sy * cp;
+    fwd_out[1] = -sp;
+    fwd_out[2] =  cy * cp;
+
+    /* Singularity-free Left vector: always unit-length in XZ plane even at pitch == +-90 deg */
+    left_out[0] =  cy;
+    left_out[1] =  0.0f;
+    left_out[2] =  sy;
+
+    /* Up = Forward x Left (unit-length orthogonal triad) */
+    up_out[0] = fwd_out[1] * left_out[2] - fwd_out[2] * left_out[1];
+    up_out[1] = fwd_out[2] * left_out[0] - fwd_out[0] * left_out[2];
+    up_out[2] = fwd_out[0] * left_out[1] - fwd_out[1] * left_out[0];
+}
+
+int vf_cmd_resolve_f32(int32_t x, int32_t y, int32_t z, const float f[3], uint8_t mode,
+                       float *ox, float *oy, float *oz)
+{
+    if (mode == VF_CM_HIT) {
+        if (!g_hit_valid) { vf_cmd_outf("ERR: @hit requires a valid target block\n"); return 0; }
+        *ox = (float)g_hit_x + 0.5f;
+        *oy = (float)g_hit_y + 1.0f;
+        *oz = (float)g_hit_z + 0.5f;
+        return 1;
+    }
+    if (mode == VF_CM_PLACE) {
+        if (!g_hit_valid) { vf_cmd_outf("ERR: @place requires a valid target block\n"); return 0; }
+        *ox = (float)(g_hit_x + g_hit_nx) + 0.5f;
+        *oy = (float)(g_hit_y + g_hit_ny) + 0.5f;
+        *oz = (float)(g_hit_z + g_hit_nz) + 0.5f;
+        return 1;
+    }
+    if (mode == VF_CM_LOCAL) {
+        float L[3], U[3], F[3];
+        compute_local_basis(L, U, F);
+        float px = g_phys.tiles[0].px[0];
+        float py = g_phys.tiles[0].py[0];
+        float pz = g_phys.tiles[0].pz[0];
+        *ox = px + L[0] * f[0] + U[0] * f[1] + F[0] * f[2];
+        *oy = py + L[1] * f[0] + U[1] * f[1] + F[1] * f[2];
+        *oz = pz + L[2] * f[0] + U[2] * f[1] + F[2] * f[2];
+        return 1;
+    }
+
+    float base[3] = { g_phys.tiles[0].px[0], g_phys.tiles[0].py[0], g_phys.tiles[0].pz[0] };
+    float abs_v[3] = { q_u32_to_f32((uint32_t)x), q_u32_to_f32((uint32_t)y), q_u32_to_f32((uint32_t)z) };
+    float out[3];
+    for (int a = 0; a < 3; ++a) {
+        if (mode & VF_CM_AXIS_REL(a)) out[a] = base[a] + f[a];
+        else                          out[a] = abs_v[a];
+    }
+    *ox = out[0]; *oy = out[1]; *oz = out[2];
+    return 1;
+}
+
+int vf_cmd_resolve_i32(int32_t x, int32_t y, int32_t z, const float f[3], uint8_t mode,
+                       int32_t *ox, int32_t *oy, int32_t *oz)
+{
+    if (mode == VF_CM_ABS) {
+        *ox = x; *oy = y; *oz = z;
+        return 1;
+    }
+    if (mode == VF_CM_HIT) {
+        if (!g_hit_valid) { vf_cmd_outf("ERR: @hit requires a valid target block\n"); return 0; }
+        *ox = g_hit_x; *oy = g_hit_y; *oz = g_hit_z;
+        return 1;
+    }
+    if (mode == VF_CM_PLACE) {
+        if (!g_hit_valid) { vf_cmd_outf("ERR: @place requires a valid target block\n"); return 0; }
+        *ox = g_hit_x + g_hit_nx; *oy = g_hit_y + g_hit_ny; *oz = g_hit_z + g_hit_nz;
+        return 1;
+    }
+    if (mode == VF_CM_LOCAL) {
+        float L[3], U[3], F[3];
+        compute_local_basis(L, U, F);
+        float eye[3];
+        get_cam_eye(eye);
+        *ox = (int32_t)floorf(eye[0] + L[0] * f[0] + U[0] * f[1] + F[0] * f[2]);
+        *oy = (int32_t)floorf(eye[1] + L[1] * f[0] + U[1] * f[1] + F[1] * f[2]);
+        *oz = (int32_t)floorf(eye[2] + L[2] * f[0] + U[2] * f[1] + F[2] * f[2]);
+        return 1;
+    }
+
+    float base[3] = { g_phys.tiles[0].px[0], g_phys.tiles[0].py[0], g_phys.tiles[0].pz[0] };
+    int32_t abs_v[3] = { x, y, z };
+    int32_t out[3];
+    for (int a = 0; a < 3; ++a) {
+        if (mode & VF_CM_AXIS_REL(a)) out[a] = (int32_t)floorf(base[a] + f[a]);
+        else                          out[a] = abs_v[a];
+    }
+    *ox = out[0]; *oy = out[1]; *oz = out[2];
+    return 1;
+}
+
+void vf_cmd_exec_query(const vf_cmd_t *c) {
+    if (!c) return;
+    switch (c->op) {
+        case VF_CMD_QUERY_POS:
+            vf_cmd_outf("POS %.2f %.2f %.2f yaw=%.1f pitch=%.1f\n",
+                        g_phys.tiles[0].px[0], g_phys.tiles[0].py[0], g_phys.tiles[0].pz[0],
+                        g_last_yaw, g_last_pitch);
+            break;
+        case VF_CMD_QUERY_HIT:
+            if (!g_hit_valid) {
+                vf_cmd_outf("HIT none\n");
+            } else {
+                uint16_t cell = get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
+                uint16_t bid  = VF_CELL_ID(cell);
+                const char *nm = (bid < g_block_def_count) ? vf_stone_get_block_name(bid) : "unknown";
+                vf_cmd_outf("HIT body=%u pos=%d %d %d norm=%d %d %d blk=%s(%u:%u)\n",
+                            (unsigned)g_hit_body_id, g_hit_x, g_hit_y, g_hit_z,
+                            g_hit_nx, g_hit_ny, g_hit_nz, nm ? nm : "air",
+                            (unsigned)bid, (unsigned)VF_CELL_META(cell));
+            }
+            break;
+        case VF_CMD_QUERY_GET: {
+            int32_t gx = 0, gy = 0, gz = 0;
+            if (!vf_cmd_resolve_i32(c->x0, c->y0, c->z0, c->f0, c->c0_mode, &gx, &gy, &gz)) return;
+            uint16_t b = (c->c0_mode == VF_CM_HIT) ? g_hit_body_id : 0u;
+            uint16_t cell = get_block_body(b, gx, gy, gz);
+            uint16_t id   = VF_CELL_ID(cell);
+            const char *nm = (id < g_block_def_count) ? vf_stone_get_block_name(id) : "unknown";
+            vf_cmd_outf("BLK %d %d %d body=%u id=%u meta=%u name=%s\n",
+                        gx, gy, gz, (unsigned)b, (unsigned)id, (unsigned)VF_CELL_META(cell), nm ? nm : "air");
+            break;
+        }
+        case VF_CMD_QUERY_RS: {
+            int32_t gx = 0, gy = 0, gz = 0;
+            if (!vf_cmd_resolve_i32(c->x0, c->y0, c->z0, c->f0, c->c0_mode, &gx, &gy, &gz)) return;
+            uint16_t b = (c->c0_mode == VF_CM_HIT) ? g_hit_body_id : 0u;
+            uint16_t nid = vf_rs_find(&g_rs, b, gx, gy, gz);
+            if (nid == VF_RS_NONE) {
+                vf_cmd_outf("RS (%d,%d,%d) body=%u none\n", gx, gy, gz, (unsigned)b);
+            } else {
+                vf_cmd_outf("RS (%d,%d,%d) body=%u nid=%u kind=%u net=%u state=%u param=%u\n",
+                            gx, gy, gz, (unsigned)b, (unsigned)nid, (unsigned)g_rs.kind[nid],
+                            (unsigned)g_rs.net_val[nid], (unsigned)g_rs.state[nid], (unsigned)g_rs.param[nid]);
+            }
+            break;
+        }
+        case VF_CMD_BODY_LIST: {
+            uint32_t cnt = 0u;
+            for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
+                if (!g_bodies.used[i]) continue;
+                uint8_t fl = g_bodies.flags[i];
+                const char *st = (fl & VF_BODY_F_DRYDOCK) ? "DRYDOCK"
+                               : (fl & VF_BODY_F_LOCKED)  ? "LOCKED"
+                               : (fl & VF_BODY_F_COUPLED) ? "COUPLED" : "FREE";
+                vf_cmd_outf("BODY #%u [%s] blk=%u pos=(%.2f,%.2f,%.2f)\n",
+                            (unsigned)i, st, (unsigned)g_bodies.block_count[i],
+                            g_bodies.pos[i][0], g_bodies.pos[i][1], g_bodies.pos[i][2]);
+                cnt++;
+            }
+            if (cnt == 0u) vf_cmd_outf("BODY none\n");
+            break;
+        }
+        case VF_CMD_HELP:
+            vf_cmd_outf("CMDS: set box boxh line ring clear pal map tp time mode rs drum tick body_detach body_drydock body_rot body_set body list helm pos hit get run py\n");
+            vf_cmd_outf("COORDS: x y z | ~dx ~dy ~dz | ^L ^U ^F | @hit | @place  (leading / optional)\n");
+            break;
+        default:
+            break;
+    }
+}
+</file>
+
+<file path="voxelflow/engine_src/vf_app/src/vf_console.c">
+#include "vf_cmd.h"
+#include "vf_app_internal.h"
+#include "vf_menu.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+#define VF_CON_HIST_CAP 32u
+
+typedef struct vf_console_s {
+    char     log[VF_CONSOLE_LOG_CAP][VF_CONSOLE_LINE_MAX];
+    uint32_t log_head;
+    uint32_t log_count;
+    char     hist[VF_CON_HIST_CAP][VF_CONSOLE_LINE_MAX];
+    uint32_t hist_head;
+    uint32_t hist_count;
+    int      hist_pos;
+    char     input[VF_CONSOLE_LINE_MAX];
+    uint32_t len;
+    uint32_t cursor;
+    char     tab_hint[VF_CONSOLE_LINE_MAX];
+    int      open;
+} vf_console_t;
+
+static vf_console_t g_con;
+static atomic_flag  g_con_log_lock = ATOMIC_FLAG_INIT;
+
+static const char *const VF_CON_CMDS[] = {
+    "set", "box", "boxh", "line", "ring", "clear", "pal", "map",
+    "tp", "time", "mode", "rs", "drum", "drum_op", "tick",
+    "assert_sig", "assert_blk", "body_detach", "body_drydock",
+    "body_rot", "body_set", "body", "assert_body", "helm",
+    "pos", "hit", "get", "help", "run", "py"
+};
+
+static void con_log_push_locked(const char *s, size_t n) {
+    if (n == 0u) return;
+    if (n >= VF_CONSOLE_LINE_MAX) n = VF_CONSOLE_LINE_MAX - 1u;
+    uint32_t slot = g_con.log_head % VF_CONSOLE_LOG_CAP;
+    memcpy(g_con.log[slot], s, n);
+    g_con.log[slot][n] = '\0';
+    g_con.log_head = (g_con.log_head + 1u) % VF_CONSOLE_LOG_CAP;
+    if (g_con.log_count < VF_CONSOLE_LOG_CAP) g_con.log_count++;
+}
+
+void vf_console_log_append(const char *line) {
+    if (!line || !*line) return;
+    while (atomic_flag_test_and_set_explicit(&g_con_log_lock, memory_order_acquire)) {}
+    const char *p = line;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        while (n > 0u && p[n - 1u] == '\r') n--;
+        if (n > 0u) con_log_push_locked(p, n);
+        if (!nl) break;
+        p = nl + 1;
+    }
+    atomic_flag_clear_explicit(&g_con_log_lock, memory_order_release);
+}
+
+uint32_t vf_console_get_log_count(void) {
+    while (atomic_flag_test_and_set_explicit(&g_con_log_lock, memory_order_acquire)) {}
+    uint32_t c = g_con.log_count;
+    atomic_flag_clear_explicit(&g_con_log_lock, memory_order_release);
+    return c;
+}
+
+const char *vf_console_get_last_log(void) {
+    while (atomic_flag_test_and_set_explicit(&g_con_log_lock, memory_order_acquire)) {}
+    const char *res = "";
+    if (g_con.log_count > 0u) {
+        uint32_t last = (g_con.log_head + VF_CONSOLE_LOG_CAP - 1u) % VF_CONSOLE_LOG_CAP;
+        res = g_con.log[last];
+    }
+    atomic_flag_clear_explicit(&g_con_log_lock, memory_order_release);
+    return res;
+}
+
+static void con_hist_push(const char *line) {
+    if (!line || !*line) return;
+    if (g_con.hist_count > 0u) {
+        uint32_t prev = (g_con.hist_head + VF_CON_HIST_CAP - 1u) % VF_CON_HIST_CAP;
+        if (strcmp(g_con.hist[prev], line) == 0) { g_con.hist_pos = -1; return; }
+    }
+    uint32_t slot = g_con.hist_head % VF_CON_HIST_CAP;
+    snprintf(g_con.hist[slot], VF_CONSOLE_LINE_MAX, "%s", line);
+    g_con.hist_head = (g_con.hist_head + 1u) % VF_CON_HIST_CAP;
+    if (g_con.hist_count < VF_CON_HIST_CAP) g_con.hist_count++;
+    g_con.hist_pos = -1;
+}
+
+static void con_set_input(const char *s) {
+    size_t n = strlen(s);
+    if (n >= VF_CONSOLE_LINE_MAX) n = VF_CONSOLE_LINE_MAX - 1u;
+    memcpy(g_con.input, s, n);
+    g_con.input[n] = '\0';
+    g_con.len = (uint32_t)n;
+    g_con.cursor = (uint32_t)n;
+}
+
+static void con_insert_bytes(const char *bytes, uint32_t n) {
+    if (n == 0u || g_con.len + n >= VF_CONSOLE_LINE_MAX) return;
+    if (g_con.cursor > g_con.len) g_con.cursor = g_con.len;
+    memmove(g_con.input + g_con.cursor + n, g_con.input + g_con.cursor, g_con.len - g_con.cursor + 1u);
+    memcpy(g_con.input + g_con.cursor, bytes, n);
+    g_con.len += n;
+    g_con.cursor += n;
+    g_con.tab_hint[0] = '\0';
+}
+
+static void con_tab_complete(void) {
+    uint32_t cur = g_con.cursor;
+    if (cur > g_con.len) cur = g_con.len;
+    uint32_t ws = cur;
+    while (ws > 0u && !isspace((unsigned char)g_con.input[ws - 1u])) ws--;
+    int is_first = 1;
+    for (uint32_t i = 0u; i < ws; ++i) {
+        if (!isspace((unsigned char)g_con.input[i])) { is_first = 0; break; }
+    }
+    uint32_t pfx_start = ws;
+    if (is_first && pfx_start < cur && g_con.input[pfx_start] == '/') pfx_start++;
+    uint32_t plen = cur - pfx_start;
+    char pfx[96];
+    if (plen >= sizeof(pfx)) return;
+    memcpy(pfx, g_con.input + pfx_start, plen);
+    pfx[plen] = '\0';
+
+    const char *matches[64];
+    uint32_t mcnt = 0u;
+    if (is_first) {
+        size_t ncmd = sizeof(VF_CON_CMDS) / sizeof(VF_CON_CMDS[0]);
+        for (size_t i = 0u; i < ncmd && mcnt < 64u; ++i) {
+            if (strncmp(VF_CON_CMDS[i], pfx, plen) == 0) matches[mcnt++] = VF_CON_CMDS[i];
+        }
+    } else {
+        static const char *const SPECIALS[2] = { "@hit", "@place" };
+        for (int i = 0; i < 2 && mcnt < 64u; ++i) {
+            if (strncmp(SPECIALS[i], pfx, plen) == 0) matches[mcnt++] = SPECIALS[i];
+        }
+        for (uint16_t i = 0u; i < g_block_def_count && mcnt < 64u; ++i) {
+            const char *nm = vf_stone_get_block_name(i);
+            if (nm && nm[0] && strncmp(nm, pfx, plen) == 0) matches[mcnt++] = nm;
+        }
+    }
+    if (mcnt == 0u) {
+        snprintf(g_con.tab_hint, sizeof(g_con.tab_hint), "No matches for '%s'", pfx);
+        return;
+    }
+
+    size_t lcp = strlen(matches[0]);
+    for (uint32_t i = 1u; i < mcnt; ++i) {
+        size_t k = 0u;
+        while (k < lcp && matches[0][k] == matches[i][k]) k++;
+        lcp = k;
+    }
+    if (lcp > plen) {
+        con_insert_bytes(matches[0] + plen, (uint32_t)(lcp - plen));
+    }
+    if (mcnt == 1u && g_con.cursor == g_con.len) {
+        con_insert_bytes(" ", 1u);
+        g_con.tab_hint[0] = '\0';
+    } else {
+        size_t pos = 0u;
+        g_con.tab_hint[0] = '\0';
+        for (uint32_t i = 0u; i < mcnt && i < 8u; ++i) {
+            int w = snprintf(g_con.tab_hint + pos, sizeof(g_con.tab_hint) - pos,
+                             "%s%s", (i > 0u) ? "  " : "", matches[i]);
+            if (w <= 0 || pos + (size_t)w >= sizeof(g_con.tab_hint)) break;
+            pos += (size_t)w;
+        }
+    }
+}
+
+int vf_console_is_open(void) { return g_con.open; }
+
+void vf_console_toggle(int open, char prefix_char) {
+    g_con.open = (open != 0) ? 1 : 0;
+    g_con.input[0] = '\0';
+    g_con.len = 0u;
+    g_con.cursor = 0u;
+    g_con.hist_pos = -1;
+    g_con.tab_hint[0] = '\0';
+    if (g_con.open && prefix_char >= 32 && prefix_char < 127) {
+        g_con.input[0] = prefix_char;
+        g_con.input[1] = '\0';
+        g_con.len = 1u;
+        g_con.cursor = 1u;
+    }
+}
+
+void vf_console_input_event(int kind, int key_or_codepoint, int mods) {
+    (void)mods;
+    if (!g_con.open) return;
+
+    if (kind == VF_CON_EV_TEXT) {
+        uint32_t cp = (uint32_t)key_or_codepoint;
+        if (cp < 32u || cp == 127u) return;
+        char utf8[4];
+        uint32_t n = 0u;
+        if (cp < 0x80u) {
+            utf8[0] = (char)cp; n = 1u;
+        } else if (cp < 0x800u) {
+            utf8[0] = (char)(0xC0u | (cp >> 6u));
+            utf8[1] = (char)(0x80u | (cp & 0x3Fu));
+            n = 2u;
+        } else if (cp < 0x10000u) {
+            utf8[0] = (char)(0xE0u | (cp >> 12u));
+            utf8[1] = (char)(0x80u | ((cp >> 6u) & 0x3Fu));
+            utf8[2] = (char)(0x80u | (cp & 0x3Fu));
+            n = 3u;
+        }
+        con_insert_bytes(utf8, n);
+        return;
+    }
+
+    if (kind != VF_CON_EV_KEY) return;
+    switch (key_or_codepoint) {
+        case VF_CON_KEY_ESC:
+            vf_console_toggle(0, 0);
+            break;
+        case VF_CON_KEY_ENTER:
+            if (g_con.len > 0u) {
+                char echo[VF_CONSOLE_LINE_MAX + 4u];
+                snprintf(echo, sizeof(echo), "> %s", g_con.input);
+                vf_console_log_append(echo);
+                con_hist_push(g_con.input);
+                (void)vf_cmd_exec_line(g_con.input);
+            }
+            g_con.input[0] = '\0';
+            g_con.len = 0u;
+            g_con.cursor = 0u;
+            g_con.tab_hint[0] = '\0';
+            break;
+        case VF_CON_KEY_BS:
+            if (g_con.cursor > 0u && g_con.len > 0u) {
+                uint32_t d = g_con.cursor - 1u;
+                while (d > 0u && (((unsigned char)g_con.input[d] & 0xC0u) == 0x80u)) d--;
+                uint32_t rm = g_con.cursor - d;
+                memmove(g_con.input + d, g_con.input + g_con.cursor, g_con.len - g_con.cursor + 1u);
+                g_con.len -= rm;
+                g_con.cursor = d;
+                g_con.tab_hint[0] = '\0';
+            }
+            break;
+        case VF_CON_KEY_DEL:
+            if (g_con.cursor < g_con.len) {
+                uint32_t e = g_con.cursor + 1u;
+                while (e < g_con.len && (((unsigned char)g_con.input[e] & 0xC0u) == 0x80u)) e++;
+                uint32_t rm = e - g_con.cursor;
+                memmove(g_con.input + g_con.cursor, g_con.input + e, g_con.len - e + 1u);
+                g_con.len -= rm;
+                g_con.tab_hint[0] = '\0';
+            }
+            break;
+        case VF_CON_KEY_LEFT:
+            if (g_con.cursor > 0u) {
+                g_con.cursor--;
+                while (g_con.cursor > 0u && (((unsigned char)g_con.input[g_con.cursor] & 0xC0u) == 0x80u)) g_con.cursor--;
+            }
+            break;
+        case VF_CON_KEY_RIGHT:
+            if (g_con.cursor < g_con.len) {
+                g_con.cursor++;
+                while (g_con.cursor < g_con.len && (((unsigned char)g_con.input[g_con.cursor] & 0xC0u) == 0x80u)) g_con.cursor++;
+            }
+            break;
+        case VF_CON_KEY_HOME:
+            g_con.cursor = 0u;
+            break;
+        case VF_CON_KEY_END:
+            g_con.cursor = g_con.len;
+            break;
+        case VF_CON_KEY_UP:
+            if (g_con.hist_count > 0u) {
+                if (g_con.hist_pos < 0) g_con.hist_pos = 0;
+                else if ((uint32_t)(g_con.hist_pos + 1) < g_con.hist_count) g_con.hist_pos++;
+                uint32_t idx = (g_con.hist_head + VF_CON_HIST_CAP - 1u - (uint32_t)g_con.hist_pos) % VF_CON_HIST_CAP;
+                con_set_input(g_con.hist[idx]);
+            }
+            break;
+        case VF_CON_KEY_DOWN:
+            if (g_con.hist_pos > 0) {
+                g_con.hist_pos--;
+                uint32_t idx = (g_con.hist_head + VF_CON_HIST_CAP - 1u - (uint32_t)g_con.hist_pos) % VF_CON_HIST_CAP;
+                con_set_input(g_con.hist[idx]);
+            } else if (g_con.hist_pos == 0) {
+                g_con.hist_pos = -1;
+                con_set_input("");
+            }
+            break;
+        case VF_CON_KEY_TAB:
+            con_tab_complete();
+            break;
+        default:
+            break;
+    }
+}
+
+void vf_menu_draw_console(int fb_w, int fb_h) {
+    if (!g_con.open) return;
+    while (atomic_flag_test_and_set_explicit(&g_con_log_lock, memory_order_acquire)) {}
+    vf_console_view_t v;
+    v.lines     = (const char (*)[VF_CONSOLE_LINE_MAX])g_con.log;
+    v.log_head  = g_con.log_head;
+    v.log_count = g_con.log_count;
+    v.input     = g_con.input;
+    v.len       = g_con.len;
+    v.cursor    = g_con.cursor;
+    v.open      = g_con.open;
+    v.tab_hint  = g_con.tab_hint;
+    vf_menu_render_console_view(fb_w, fb_h, &v);
+    atomic_flag_clear_explicit(&g_con_log_lock, memory_order_release);
+}
+</file>
+
+</project>
+
+
+================================================================================
+=== SOURCE BUNDLE: vf_app__tests.txt
+================================================================================
+<project name="voxelflow" folder="vf_app__tests">
+
+<file path="voxelflow/engine_src/vf_app/tests/test_cmd.c">
+#define _POSIX_C_SOURCE 200809L
+#include "vf_stone_world.h"
+#include "vf_app_internal.h"
+#include "vf_cmd.h"
+
+#include <assert.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static void write_scenario_vf(const char *path) {
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    fprintf(f,
+        "# VoxelFlow v24 Command Engine + 8-bit Redstone Test Scenario\n"
+        "clear 0 4 0 40 12 20\n"
+        "pal S=stone D=babbage_drum B=redstone_bus W=redstone_wire A=redstone_alu\n"
+        "# Build support floor\n"
+        "box 0 4 0 32 4 10 S\n"
+        "# 2D ASCII raster map at y=5, x=2, z=2:\n"
+        "# Row z=2: Drum at (2,5,2)\n"
+        "# Row z=3: Bus at (2,5,3) -> 16 dust blocks at x=3..18 -> 17th dust at x=19\n"
+        "map 5 2 2 D/BWWWWWWWWWWWWWWWWW\n"
+        "# Program Drum at (2,5,2): R0=173 (0xAD), OUT port 1 (S/+Z) = R0, WAIT 64\n"
+        "drum_op 2 5 2 0 10AD\n"
+        "drum_op 2 5 2 1 3200\n"
+        "drum_op 2 5 2 2 F040\n"
+        "tick 4\n"
+        "# Verify full 8-bit byte (173) reaches bus, 1st dust, 16th dust, and drops to 0 on 17th\n"
+        "assert_sig 2 5 3 173\n"
+        "assert_sig 3 5 3 173\n"
+        "assert_sig 18 5 3 173\n"
+        "assert_sig 19 5 3 0\n"
+        "# Switch Drum to preset 0 (Counter 0..255) and advance 2 ticks\n"
+        "drum 2 5 2 0\n"
+        "tick 2\n"
+        "# Test ALU parameter config via rs command\n"
+        "set 2 5 7 redstone_alu\n"
+        "rs 2 5 7 4 63 1\n"
+        "# Test vector primitives: boxh, line, ring, clear\n"
+        "boxh 20 6 0 24 9 4 stone\n"
+        "assert_blk 20 6 0 stone\n"
+        "assert_blk 22 7 2 air\n"
+        "line 0 8 0 6 8 6 cobblestone\n"
+        "assert_blk 0 8 0 cobblestone\n"
+        "assert_blk 3 8 3 cobblestone\n"
+        "assert_blk 6 8 6 cobblestone\n"
+        "ring 12 9 12 4 1 stone\n"
+        "assert_blk 16 9 12 stone\n"
+        "assert_blk 12 9 12 air\n"
+        "tp 10.5 12.0 10.5 45.0 -15.0\n"
+        "time 0.25\n"
+        "mode creative\n"
+        "mode fly\n"
+    );
+    fclose(f);
+}
+
+int main(void) {
+    _Static_assert(sizeof(vf_cmd_t) == 64u, "vf_cmd_t size check");
+
+    vf_stone_init(1u, 2u, 3u, NULL);
+    vf_cmd_reset_stats();
+
+    const char *vf_path = "/tmp/vf_test_scenario.vf";
+    write_scenario_vf(vf_path);
+
+    int rc = vf_cmd_exec_file(vf_path);
+    assert(rc == 0);
+
+    uint32_t ran = vf_cmd_drain_tick();
+    assert(ran > 0u);
+    assert(vf_cmd_get_fail_count() == 0u);
+    assert(vf_cmd_get_pass_count() == 11u);
+
+    /* Verify ALU rs config took effect */
+    uint16_t alu_nid = vf_rs_find(&g_rs, 0u, 2, 5, 7);
+    assert(alu_nid != VF_RS_NONE);
+    assert(g_rs.param[alu_nid] == 4u);
+    assert(g_rs.conn_mask[alu_nid] == 63u);
+    assert(g_rs.mirror[alu_nid] == 1u);
+
+    /* Verify tp & mode */
+    assert(g_creative_mode == 1);
+    assert(vf_stone_is_flying() == 1);
+
+    /* Verify live non-blocking POSIX FIFO -> epoll thread -> SPSC ring -> drain */
+    int wfd = open(VF_CMD_FIFO_PATH, O_WRONLY | O_NONBLOCK);
+    if (wfd >= 0) {
+        const char *msg = "set 30 6 0 stone\nassert_blk 30 6 0 stone\n";
+        ssize_t wr = write(wfd, msg, strlen(msg));
+        assert(wr == (ssize_t)strlen(msg));
+        close(wfd);
+        for (int tries = 0; tries < 50 && vf_cmd_get_pass_count() < 12u; ++tries) {
+            nanosleep(&(struct timespec){0, 2000000L}, NULL);
+            (void)vf_cmd_drain_tick();
+        }
+        assert(vf_cmd_get_pass_count() == 12u);
+        assert(vf_cmd_get_fail_count() == 0u);
+    }
+
+    /* Idle drain must be O(1) and return 0 */
+    assert(vf_cmd_drain_tick() == 0u);
+
+    vf_cmd_shutdown();
+    unlink(vf_path);
+    printf("ALL CMD ENGINE TESTS PASSED (%u assertions)\n", vf_cmd_get_pass_count());
+    return 0;
+}
+</file>
+
+</project>

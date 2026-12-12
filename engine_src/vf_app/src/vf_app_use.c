@@ -30,24 +30,24 @@ int vf_app_try_use_rmb(void) {
         return 1;
     }
 
-    /* 0. RMB on any 4/20 CONTAINER opens its UI (unless Shift-sneaking to place against it) */
+    /* 0. RMB on any 4/20 CONTAINER opens its UI on world 0 or body_id > 0 */
     if (!g_player_sneaking) {
-        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        uint16_t hcell = get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
         uint16_t hid   = VF_CELL_ID(hcell);
         uint8_t  hct   = get_block_cont_type(hid);
         if (hct != VF_CONT_INVALID) {
-            g_cont.open_active = 1;
-            g_cont.open_type   = hct;
-            g_cont.open_wx     = g_hit_x;
-            g_cont.open_wy     = g_hit_y;
-            g_cont.open_wz     = g_hit_z;
-            g_cont.open_cont_id = vf_cont_hash_find(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z));
+            g_cont.open_active  = 1;
+            g_cont.open_type    = hct;
+            g_cont.open_body_id = g_hit_body_id;
+            g_cont.open_wx      = g_hit_x;
+            g_cont.open_wy      = g_hit_y;
+            g_cont.open_wz      = g_hit_z;
+            g_cont.open_cont_id = vf_cont_find_body(&g_cont, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
             if (g_cont.open_cont_id == VF_CONT_NONE && get_block_cont_slot_count(hid) > 0u) {
-                g_cont.open_cont_id = vf_cont_alloc(&g_cont, pack_blk_key(g_hit_x, g_hit_y, g_hit_z),
-                                                    g_hit_x, g_hit_y, g_hit_z, hct,
-                                                    get_block_cont_slot_count(hid), VF_CELL_META(hcell) & 7u);
+                g_cont.open_cont_id = vf_cont_alloc_body(&g_cont, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z,
+                                                         hct, get_block_cont_slot_count(hid), VF_CELL_META(hcell) & 7u);
             }
-            if (hct == VF_CONT_CHEST || hct == VF_CONT_ENDER) {
+            if (g_hit_body_id == 0u && (hct == VF_CONT_CHEST || hct == VF_CONT_ENDER)) {
                 uint8_t cf = VF_CELL_META(hcell) & 3u;
                 uint8_t cc = get_shape_conn4(g_hit_x, g_hit_y, g_hit_z, VF_SHAPE_CHEST);
                 uint16_t ltex = (hct == VF_CONT_ENDER) ? 1146u : 1143u;
@@ -71,14 +71,14 @@ int vf_app_try_use_rmb(void) {
         }
     }
 
-    /* 1. RMB on an existing Trapdoor toggles open/closed without consuming held item */
-    if (!g_player_sneaking && world_has_shape_bit(g_hit_x, g_hit_y, g_hit_z)) {
-        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+    /* 1. RMB on an existing Trapdoor toggles open/closed on world 0 or body_id > 0 */
+    if (!g_player_sneaking) {
+        uint16_t hcell = get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
         uint16_t hid   = VF_CELL_ID(hcell);
         if (hid < g_block_def_count && g_block_defs[hid].category == VF_CAT_SHAPE &&
             g_block_defs[hid].orient_mode == VF_SHAPE_TRAPDOOR) {
             uint8_t nmeta = (uint8_t)(VF_CELL_META(hcell) ^ 4u);
-            set_block_world(g_hit_x, g_hit_y, g_hit_z, VF_CELL_PACK(hid, nmeta));
+            set_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z, VF_CELL_PACK(hid, nmeta));
             return 1;
         }
     }
@@ -88,7 +88,7 @@ int vf_app_try_use_rmb(void) {
 
     /* 1r-shift. 8B Shift+RMB (works even with empty hand!): isolate bus face OR mirror MUX/REG/ALU */
     if (g_player_sneaking) {
-        uint16_t rid = vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z);
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
         if (rid != VF_RS_NONE) {
             uint8_t rk = g_rs.kind[rid];
             if (rk == VF_RS_KIND_BUS) {
@@ -112,7 +112,7 @@ int vf_app_try_use_rmb(void) {
 
     /* 1r-card. Holding punch_card on babbage_drum swaps physical card; never places as block */
     if (has_held && g_rs_rt_start > 0u && is_punch_card_item(act->item_id)) {
-        uint16_t rid = vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z);
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
         if (rid != VF_RS_NONE && g_rs.kind[rid] == VF_RS_KIND_DRUM) {
             uint8_t d = g_rs.drum_id[rid];
             if (d < VF_BB_MAX_DRUMS && g_bb_drums.used[d]) {
@@ -133,7 +133,7 @@ int vf_app_try_use_rmb(void) {
 
     /* 1r. 8A/8B REDSTONE RMB interactions (works with EMPTY HAND too!) */
     if (!g_player_sneaking) {
-        uint16_t rid = vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z);
+        uint16_t rid = vf_rs_find(&g_rs, g_hit_body_id, g_hit_x, g_hit_y, g_hit_z);
         if (rid != VF_RS_NONE) {
             uint8_t rk = g_rs.kind[rid];
             if (rk == VF_RS_KIND_LEVER) {
@@ -143,7 +143,7 @@ int vf_app_try_use_rmb(void) {
                 vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
                 return 1;
             } else if (rk == VF_RS_KIND_BUTTON) {
-                uint16_t hbid = VF_CELL_ID(get_block_world(g_hit_x, g_hit_y, g_hit_z));
+                uint16_t hbid = VF_CELL_ID(get_block_body(g_hit_body_id, g_hit_x, g_hit_y, g_hit_z));
                 const char *bnm = vf_stone_get_block_name(hbid);
                 uint32_t dur = (bnm && strstr(bnm, "oak") != NULL) ? 30u : 20u;
                 g_rs.net_val[rid] = 15u;
@@ -201,34 +201,36 @@ int vf_app_try_use_rmb(void) {
 
     uint16_t place_blk = act->item_id;
 
-    /* 1a. 9/20 TOOL_HARVEST RMB utility actions (never place tools as blocks!) */
+    /* 1a. 9/20 TOOL_HARVEST RMB utility actions on world 0 or body_id > 0 */
     if (is_tool_item(place_blk)) {
-        uint16_t hcell = get_block_world(g_hit_x, g_hit_y, g_hit_z);
+        uint16_t tbid  = g_hit_body_id;
+        uint16_t hcell = get_block_body(tbid, g_hit_x, g_hit_y, g_hit_z);
         uint16_t hid   = VF_CELL_ID(hcell);
         const char *hnm = (hid < g_block_def_count) ? vf_stone_get_block_name(hid) : "";
         int spent = 0;
         if (place_blk == g_tool_hoe_id) {
             if (hid == VF_ST_DIRT || (hnm && (strstr(hnm, "grass_block") != NULL || strstr(hnm, "dirt") != NULL))) {
                 uint16_t farm = find_blk_by_name("farmland");
-                if (farm > 0u) { set_block_world(g_hit_x, g_hit_y, g_hit_z, farm); spent = 1; }
+                if (farm > 0u) { set_block_body(tbid, g_hit_x, g_hit_y, g_hit_z, farm); spent = 1; }
             }
         } else if (place_blk == g_tool_shovel_id) {
             if (hid == VF_ST_DIRT || (hnm && strstr(hnm, "grass_block") != NULL)) {
                 uint16_t path = find_blk_by_name("dirt_path");
                 if (path == 0u) path = find_blk_by_name("coarse_dirt");
-                if (path > 0u) { set_block_world(g_hit_x, g_hit_y, g_hit_z, path); spent = 1; }
+                if (path > 0u) { set_block_body(tbid, g_hit_x, g_hit_y, g_hit_z, path); spent = 1; }
             }
         } else if (place_blk == g_tool_axe_id) {
             if (hid < g_block_def_count && g_block_defs[hid].prev_state_id != 0u) {
-                set_block_world(g_hit_x, g_hit_y, g_hit_z, g_block_defs[hid].prev_state_id);
+                set_block_body(tbid, g_hit_x, g_hit_y, g_hit_z, g_block_defs[hid].prev_state_id);
                 spent = 1;
             }
         } else if (place_blk == g_tool_flint_id) {
             int32_t px = g_hit_x + g_hit_nx, py = g_hit_y + g_hit_ny, pz = g_hit_z + g_hit_nz;
-            if (VF_CELL_ID(get_block_world(px, py, pz)) == VF_ST_AIR) {
+            if (VF_CELL_ID(get_block_body(tbid, px, py, pz)) == VF_ST_AIR) {
                 uint16_t fire_blk = find_blk_by_name("campfire");
                 if (fire_blk == 0u) fire_blk = VF_ST_TORCH;
-                set_block_world(px, py, pz, fire_blk);
+                set_block_body(tbid, px, py, pz, fire_blk);
+                if (tbid > 0u) vf_body_recompute_bounds_mass(tbid);
                 spent = 1;
             }
         } else if (place_blk == g_tool_brush_id) {
@@ -238,8 +240,13 @@ int vf_app_try_use_rmb(void) {
                 uint16_t fid = find_blk_by_name(FINDS[rh & 3u]);
                 if (fid == 0u) fid = VF_ST_COBBLE;
                 uint16_t ftex = g_block_defs[fid].tex_faces[0];
-                uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, ftex,
-                                                (float)g_hit_x + 0.5f, (float)g_hit_y + 1.05f, (float)g_hit_z + 0.5f,
+                float dx = (float)g_hit_x + 0.5f, dy = (float)g_hit_y + 1.05f, dz = (float)g_hit_z + 0.5f;
+                if (tbid > 0u && tbid < VF_BODY_MAX && g_bodies.used[tbid]) {
+                    float loc[3] = { (float)g_hit_x + 0.5f, (float)g_hit_y + 0.5f, (float)g_hit_z + 0.5f }, rw[3];
+                    vf_quat_rot_vec3(rw, g_bodies.quat[tbid], loc);
+                    dx = g_bodies.pos[tbid][0] + rw[0]; dy = g_bodies.pos[tbid][1] + rw[1] + 0.55f; dz = g_bodies.pos[tbid][2] + rw[2];
+                }
+                uint32_t bid = vf_phys_spawn_ex(&g_phys, VF_BODY_ITEM, ftex, dx, dy, dz,
                                                 0.0f, 2.8f, 0.0f,
                                                 0.18f, 0.36f, 4.0f, 0.35f, 0.7f, 50.0f, -1.0f, VF_PHYS_FLAG_GRAVITY);
                 if (bid != UINT32_MAX) {
