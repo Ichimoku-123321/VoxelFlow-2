@@ -480,8 +480,9 @@ static void test_8b_babbage_drum_isa_wfe(void) {
     vf_rs_init(&g_rs_test);
     uint16_t dnid = vf_rs_set_node(&g_rs_test, 0u, 20, 10, 20, VF_RS_KIND_DRUM, 0u, 0u);
     g_rs_test.drum_id[dnid] = d;
-    g_rs_test.drum_port_out[d][1] = 100u; /* S (+Z) */
-    g_rs_test.drum_port_out[d][0] = 0u;   /* N (-Z) */
+    g_rs_test.port_slot[dnid] = d;
+    g_rs_test.port_out[d][1] = 100u; /* S (+Z) */
+    g_rs_test.port_out[d][0] = 0u;   /* N (-Z) */
     uint16_t bus_s = vf_rs_set_node(&g_rs_test, 0u, 20, 10, 21, VF_RS_KIND_BUS, 0u, 0u);
     uint16_t bus_n = vf_rs_set_node(&g_rs_test, 0u, 20, 10, 19, VF_RS_KIND_BUS, 0u, 0u);
     vf_rs_step(&g_rs_test);

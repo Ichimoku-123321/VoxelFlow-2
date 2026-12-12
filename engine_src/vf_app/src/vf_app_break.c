@@ -6,6 +6,12 @@ void vf_stone_mine_hold(int lmb_down, float dt) {
     static float   m_prog = 0.0f;
     static float   m_cd   = 0.0f;
 
+    if (g_seated_helm_nid != VF_RS_NONE) {
+        g_helm_lmb = (uint8_t)(lmb_down != 0);
+        g_mine_prog_ui = 0.0f;
+        return;
+    }
+    g_helm_lmb = 0u;
     if (m_cd > 0.0f) m_cd -= dt;
     if (!lmb_down || !g_hit_valid) {
         if (mining_active) {

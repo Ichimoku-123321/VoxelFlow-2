@@ -32,7 +32,7 @@
 #define VF_CONT_RT_COUNT   29u
 #define VF_FLORA_RT_COUNT  31u
 #define VF_FLORA_TEX_BASE  1200u
-#define VF_LIGHT_RT_COUNT  14u
+#define VF_LIGHT_RT_COUNT  13u
 #define VF_BUCKET_RT_COUNT 12u
 #define VF_TOOL_RT_COUNT   7u
 
@@ -186,7 +186,6 @@ typedef struct grav_q_entry { int32_t x, y, z; uint8_t delay; } grav_q_entry_t;
 /* Upward notification hooks (registered exclusively by L5 vf_app) */
 typedef struct vf_world_hooks {
     void (*on_block_changed)(uint16_t body_id, int32_t x, int32_t y, int32_t z, uint16_t cell);
-    int  (*is_rs_powered)(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz);
     void (*free_punch_card)(uint8_t card_id);
 
     void (*on_body_block_changed)(uint16_t body_id, int32_t lx, int32_t ly, int32_t lz,

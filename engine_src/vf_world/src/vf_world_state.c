@@ -29,7 +29,13 @@ const vf_rs_rt_spec_t VF_RS_RT_SPECS[VF_RS_RT_COUNT] = {
     { "babbage_drum",         VF_RS8B_TEX_DRUM_SIDE,VF_RS8B_TEX_DRUM_TOP, VF_RS_KIND_DRUM, 1u },
     { "punch_card",           VF_RS8B_TEX_PUNCHCARD,VF_RS8B_TEX_PUNCHCARD,VF_RS_KIND_NONE,   0u },
     { "subspace_anchor",      VF_RS8B_TEX_ANCHOR,   VF_RS8B_TEX_ANCHOR,   VF_RS_KIND_ANCHOR, 1u },
-    { "hinge_360",            VF_RS8B_TEX_HINGE,    VF_RS8B_TEX_HINGE,    VF_RS_KIND_HINGE,  1u }
+    { "hinge_360",            VF_RS8B_TEX_HINGE,    VF_RS8B_TEX_HINGE,    VF_RS_KIND_HINGE,  1u },
+    { "helm",                 VF_RS8B_TEX_HELM,     VF_RS8B_TEX_HELM,     VF_RS_KIND_HELM,   1u },
+    { "imu_sensor",           VF_RS8B_TEX_IMU,      VF_RS8B_TEX_IMU,      VF_RS_KIND_IMU,       1u },
+    { "linear_slider",        VF_RS8B_TEX_SLIDER,   VF_RS8B_TEX_SLIDER,   VF_RS_KIND_SLIDER,    1u },
+    { "coupler",              VF_RS8B_TEX_COUPLER,  VF_RS8B_TEX_COUPLER,  VF_RS_KIND_COUPLER,   1u },
+    { "propeller",            VF_RS8B_TEX_PROPELLER,VF_RS8B_TEX_PROPELLER,VF_RS_KIND_PROPELLER, 1u },
+    { "lift_balloon",         VF_RS8B_TEX_BALLOON,  VF_RS8B_TEX_BALLOON,  VF_RS_KIND_BALLOON,   1u }
 };
 
 dmg_slot_t    g_dmg_hp[SP_DMG_CAP];

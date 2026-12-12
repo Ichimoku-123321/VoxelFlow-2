@@ -245,7 +245,6 @@ int cont_try_hopper_pickup_item(int32_t wx, int32_t wy, int32_t wz,
 {
     uint16_t hid = vf_cont_hash_find(&g_cont, pack_blk_key(wx, wy, wz));
     if (hid >= VF_CONT_MAX || g_cont.hdrs[hid].type != VF_CONT_HOPPER) return 0;
-    if (g_vf_hooks.is_rs_powered && g_vf_hooks.is_rs_powered(0u, wx, wy, wz)) return 0;
     vf_inv_slot_t tmp = { item_id, count, flags };
     uint8_t moved = cont_try_insert_slot(hid, 0x1Fu, &tmp, count);
     if (out_left) *out_left = tmp.count;
@@ -309,7 +308,6 @@ void step_containers(void) {
                 vf_cont_sleep(&g_cont, cid);
             }
         } else if (c->type == VF_CONT_HOPPER) {
-            if (g_vf_hooks.is_rs_powered && g_vf_hooks.is_rs_powered(0u, g_cont.wx[cid], g_cont.wy[cid], g_cont.wz[cid])) continue;
             if (c->u.hop.last_tick_lo == cur_tick_lo) continue; /* Anti-1-tick chain */
             if (c->u.hop.cooldown > 0u) {
                 c->u.hop.cooldown--;

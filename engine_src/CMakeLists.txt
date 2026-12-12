@@ -62,6 +62,7 @@ add_library(vf_world_obj OBJECT
 target_include_directories(vf_world_obj PRIVATE ${INC_L0} ${INC_L1})
 
 add_library(vf_redstone_obj OBJECT
+    vf_redstone/src/vf_rs_nodes.c
     vf_redstone/src/vf_rs_compiler.c
     vf_redstone/src/vf_rs_step.c
     vf_redstone/src/vf_bb_texgen.c
@@ -75,6 +76,10 @@ add_library(vf_physics_obj OBJECT
     vf_physics/src/vf_phys_avx2.c
     vf_physics/src/vf_phys_world_glue.c
     vf_physics/src/vf_subspace_body.c
+    vf_physics/src/vf_subspace_sensors.c
+    vf_physics/src/vf_subspace_joints.c
+    vf_physics/src/vf_subspace_aero.c
+    vf_physics/src/vf_subspace_coupler.c
 )
 target_include_directories(vf_physics_obj PRIVATE ${INC_L0} ${INC_L1} ${INC_L2} ${INC_L3})
 
@@ -110,6 +115,7 @@ add_library(vf_app_obj OBJECT
     vf_app/src/vf_app_save.c
     vf_app/src/vf_app_load.c
     vf_app/src/vf_cmd_io.c
+    vf_app/src/vf_cmd_parse.c
     vf_app/src/vf_cmd_exec.c
     vf_app/src/vf_app_break.c
     vf_app/src/vf_app_use.c
@@ -202,8 +208,10 @@ add_executable(vf_render_tests        vf_render/tests/test_render.c)
 add_executable(vf_redstone_tool_tests vf_redstone/tests/test_redstone_and_tools.c)
 add_executable(vf_cmd_tests           vf_app/tests/test_cmd.c)
 add_executable(vf_subspace_tests      vf_physics/tests/test_subspace.c)
+add_executable(rs_helm_imu_test       tests/rs_helm_imu_test.c)
+add_executable(subspace_actuators_test tests/subspace_actuators_test.c)
 
-set(VF_TEST_TARGETS vf_world_nav_tests vf_render_tests vf_redstone_tool_tests vf_cmd_tests vf_subspace_tests)
+set(VF_TEST_TARGETS vf_world_nav_tests vf_render_tests vf_redstone_tool_tests vf_cmd_tests vf_subspace_tests rs_helm_imu_test subspace_actuators_test)
 
 if(VF_BUILD_PARKED)
     add_executable(vf_horde_10k       parked/vf_combat/tests/test_horde_10k.c)
@@ -228,6 +236,8 @@ add_test(NAME render_dod_test     COMMAND vf_render_tests)
 add_test(NAME redstone_tool_test  COMMAND vf_redstone_tool_tests)
 add_test(NAME cmd_engine_test     COMMAND vf_cmd_tests)
 add_test(NAME subspace_6dof_test  COMMAND vf_subspace_tests)
+add_test(NAME rs_helm_imu_test    COMMAND rs_helm_imu_test)
+add_test(NAME subspace_actuators_test COMMAND subspace_actuators_test)
 add_test(NAME arch_dag_guard_test COMMAND ${Python3_EXECUTABLE}
          "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_arch_dag.py"
          "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")

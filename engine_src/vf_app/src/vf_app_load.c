@@ -135,10 +135,17 @@ void load_world_file(void) {
                             g_rs.drum_id[nid]      = rec.drum_id;
                             if (rec.kind == VF_RS_KIND_LEVER) {
                                 g_rs.ext_input[nid] = rec.state ? 15u : 0u;
+                            } else if (rec.kind == VF_RS_KIND_IMU) {
+                                g_rs.ext_input[nid] = rec.state;
+                            } else if (rec.kind == VF_RS_KIND_DRUM && rec.drum_id < VF_BB_MAX_DRUMS) {
+                                g_rs.port_slot[nid] = rec.drum_id;
+                            } else if (rec.kind == VF_RS_KIND_HELM) {
+                                (void)vf_rs_helm_alloc_slot(&g_rs, nid);
                             }
                         }
                     }
                     g_rs.dirty_graph = 1u;
+                    vf_subspace_aero_init(); vf_subspace_coupler_init();
                 }
             } else if (tag == VF_TAG_BABB && len >= sizeof(g_bb_cards) + sizeof(g_bb_drums)) {
                 if (fread(&g_bb_cards, sizeof(g_bb_cards), 1u, f) == 1u &&
@@ -212,7 +219,7 @@ void load_world_file(void) {
         if (has_babb) {
             for (uint32_t d = 0u; d < VF_BB_MAX_DRUMS; ++d) {
                 if (g_bb_drums.used[d]) {
-                    memcpy(g_rs.drum_port_out[d], g_bb_drums.out_port[d], VF_BB_PORT_STRIDE);
+                    memcpy(g_rs.port_out[d], g_bb_drums.out_port[d], VF_BB_PORT_STRIDE);
                 }
             }
             if (has_rdst) {
@@ -220,6 +227,7 @@ void load_world_file(void) {
                     if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_DRUM && g_rs.drum_id[i] < VF_BB_MAX_DRUMS) {
                         uint8_t d = g_rs.drum_id[i];
                         g_bb_drums.node_id[d] = (uint16_t)i;
+                        g_rs.port_slot[i] = d;
                         uint8_t best_out = 0u;
                         for (int p = 0; p < 6; ++p) {
                             if (g_bb_drums.out_port[d][p] > best_out) best_out = g_bb_drums.out_port[d][p];

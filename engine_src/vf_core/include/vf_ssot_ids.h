@@ -35,11 +35,17 @@ enum {
     VF_RS_KIND_ALU        = 23u,
     VF_RS_KIND_DRUM       = 24u,
     VF_RS_KIND_ANCHOR     = 25u,
-    VF_RS_KIND_HINGE      = 26u
+    VF_RS_KIND_HINGE      = 26u,
+    VF_RS_KIND_HELM       = 27u,
+    VF_RS_KIND_IMU        = 28u,
+    VF_RS_KIND_SLIDER     = 29u,
+    VF_RS_KIND_COUPLER    = 30u,
+    VF_RS_KIND_PROPELLER  = 31u,
+    VF_RS_KIND_BALLOON    = 32u
 };
 
-/* Redstone / Babbage / 8D-1 runtime registry & procedural texture layer IDs */
-#define VF_RS_RT_COUNT        22u
+/* Redstone / Babbage / 8D-1 / 8D-2 runtime registry & procedural texture layer IDs */
+#define VF_RS_RT_COUNT        28u
 #define VF_RS_PUNCHCARD_IDX   19u
 #define VF_RS8B_TEX_BASE      1336u
 #define VF_RS8B_TEX_BUS_OFF   1336u
@@ -52,7 +58,12 @@ enum {
 #define VF_RS8B_TEX_ALU_BASE  1344u /* 1344..1351: 8 ALU modes (+ - & | ^ < > =) */
 #define VF_RS8B_TEX_ANCHOR    1352u
 #define VF_RS8B_TEX_HINGE     1353u
-
+#define VF_RS8B_TEX_HELM      1354u
+#define VF_RS8B_TEX_IMU       1355u
+#define VF_RS8B_TEX_SLIDER    1356u
+#define VF_RS8B_TEX_COUPLER   1357u
+#define VF_RS8B_TEX_PROPELLER 1358u
+#define VF_RS8B_TEX_BALLOON   1359u
 
 /* Moved from vf_render.h */
 enum {

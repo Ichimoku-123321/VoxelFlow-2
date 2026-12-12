@@ -5,10 +5,6 @@ static void hook_on_block_changed(uint16_t body_id, int32_t x, int32_t y, int32_
     rs_sync_block_at_body(body_id, x, y, z, cell);
 }
 
-static int hook_is_rs_powered(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz) {
-    return vf_rs_is_powered_at(&g_rs, body_id, wx, wy, wz);
-}
-
 static void hook_free_punch_card(uint8_t card_id) {
     vf_bb_card_free(&g_bb_cards, card_id);
 }
@@ -74,7 +70,6 @@ static void hook_upload_tex_meta(const uint32_t *meta, uint32_t count) {
 
 void vf_app_register_hooks(void) {
     g_vf_hooks.on_block_changed      = hook_on_block_changed;
-    g_vf_hooks.is_rs_powered         = hook_is_rs_powered;
     g_vf_hooks.free_punch_card       = hook_free_punch_card;
     g_vf_hooks.on_body_block_changed = hook_on_body_block_changed;
     g_vf_hooks.spawn_dropped_item    = hook_spawn_dropped_item;
@@ -134,6 +129,9 @@ void vf_stone_init(uint16_t dirt_tex, uint16_t cobble_tex, uint16_t stone_tex, c
     vf_bb_pools_init(&g_bb_cards, &g_bb_drums);
     vf_body_init();
     g_open_drum = -1;
+    g_seated_helm_nid = VF_RS_NONE;
+    g_helm_lmb = 0u; g_helm_rmb_ticks = 0u;
+    vf_subspace_aero_init(); vf_subspace_coupler_init();
     g_bb_tex_uploaded = 0;
     memset(g_chest_anims, 0, sizeof(g_chest_anims));
     vf_fp_init(&g_footprints);

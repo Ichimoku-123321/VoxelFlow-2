@@ -30,7 +30,10 @@ uint16_t vf_body_alloc(void) {
             g_bodies.mass[i] = 1.0f; g_bodies.inv_mass[i] = 1.0f;
             g_bodies.inv_inertia[i][0] = g_bodies.inv_inertia[i][1] = g_bodies.inv_inertia[i][2] = 1.0f;
             memset(g_bodies.min_b[i], 0, 12u); memset(g_bodies.max_b[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u); memset(g_bodies.torque_acc[i], 0, 12u);
+            g_bodies.joint_type[i] = VF_JOINT_HINGE;
             g_bodies.joint_axis[i] = 4u; g_bodies.joint_mode[i] = VF_HINGE_MODE_SERVO;
+            g_bodies.joint_pos[i] = 0.0f;
             memset(g_bodies.pivot_parent[i], 0, 12u); memset(g_bodies.pivot_child[i], 0, 12u);
             g_bodies.joint_angle[i] = 0.0f; g_bodies.joint_target[i] = 0.0f;
             g_bodies.rs_node_id[i] = VF_RS_NONE;
@@ -249,51 +252,6 @@ uint16_t vf_body_detach_from_anchor(int32_t ax, int32_t ay, int32_t az) {
     return bid;
 }
 
-uint16_t vf_body_attach_hinge(uint16_t parent_bid, int32_t hx, int32_t hy, int32_t hz,
-                              uint8_t axis, uint16_t rs_nid) {
-    if (parent_bid >= VF_BODY_MAX || !g_bodies.used[parent_bid]) return 0u;
-    uint8_t pdepth = (parent_bid == 0u) ? 0u : g_bodies.depth[parent_bid];
-    if (pdepth >= VF_BODY_MAX_DEPTH) return 0u; /* Hard reject depth >= 2 */
-
-    uint16_t cbid = vf_body_alloc();
-    if (cbid == 0u) return 0u;
-
-    g_bodies.flags[cbid]      = (uint8_t)(VF_BODY_F_ACTIVE | VF_BODY_F_CHILD);
-    g_bodies.parent_id[cbid]  = (uint8_t)parent_bid;
-    g_bodies.depth[cbid]      = (uint8_t)(pdepth + 1u);
-    g_bodies.joint_axis[cbid] = (uint8_t)(axis % 6u);
-    g_bodies.joint_mode[cbid] = VF_HINGE_MODE_SERVO;
-    g_bodies.rs_node_id[cbid] = rs_nid;
-
-    float av[3];
-    vf_axis_vec3(g_bodies.joint_axis[cbid], av);
-    g_bodies.pivot_parent[cbid][0] = (float)hx + 0.5f + av[0];
-    g_bodies.pivot_parent[cbid][1] = (float)hy + 0.5f + av[1];
-    g_bodies.pivot_parent[cbid][2] = (float)hz + 0.5f + av[2];
-    g_bodies.pivot_child[cbid][0] = g_bodies.pivot_child[cbid][1] = g_bodies.pivot_child[cbid][2] = 0.5f;
-
-    /* Initial world placement */
-    float p_rot[3], c_rot[3];
-    vf_quat_rot_vec3(p_rot, g_bodies.quat[parent_bid], g_bodies.pivot_parent[cbid]);
-    vf_quat_rot_vec3(c_rot, g_bodies.quat[parent_bid], g_bodies.pivot_child[cbid]);
-    for (int k = 0; k < 3; ++k) {
-        g_bodies.pos[cbid][k] = g_bodies.prev_pos[cbid][k] =
-            g_bodies.pos[parent_bid][k] + p_rot[k] - c_rot[k];
-    }
-    memcpy(g_bodies.quat[cbid], g_bodies.quat[parent_bid], 16u);
-    memcpy(g_bodies.prev_quat[cbid], g_bodies.quat[parent_bid], 16u);
-    return cbid;
-}
-
-void vf_body_detach_hinge_node(uint16_t rs_nid) {
-    if (rs_nid == VF_RS_NONE) return;
-    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
-        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == rs_nid) {
-            vf_body_free(i);
-        }
-    }
-}
-
 int vf_body_toggle_drydock(uint16_t bid) {
     if (bid == 0u || bid >= VF_BODY_MAX || !g_bodies.used[bid]) return -1;
     g_bodies.flags[bid] ^= VF_BODY_F_DRYDOCK;
@@ -324,24 +282,7 @@ int vf_body_set_rot_euler(uint16_t bid, float yaw_deg, float pitch_deg, float ro
     return 0;
 }
 
-int vf_body_toggle_hinge_mode(uint16_t rs_nid) {
-    if (rs_nid == VF_RS_NONE) return -1;
-    for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
-        if (g_bodies.used[i] && (g_bodies.flags[i] & VF_BODY_F_CHILD) && g_bodies.rs_node_id[i] == rs_nid) {
-            g_bodies.joint_mode[i] ^= 1u;
-            return (int)g_bodies.joint_mode[i];
-        }
-    }
-    return -1;
-}
-
-static float wrap_angle_tau(float a) {
-    while (a < 0.0f) a += VF_TAU_F;
-    while (a >= VF_TAU_F) a -= VF_TAU_F;
-    return a;
-}
-
-static void step_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]) {
+void vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]) {
     float rel[3] = { g_phys.tiles[0].px[0] - prev_p[0],
                      g_phys.tiles[0].py[0] - prev_p[1],
                      g_phys.tiles[0].pz[0] - prev_p[2] };
@@ -383,6 +324,8 @@ void vf_body_step_all(float dt) {
         if (g_bodies.flags[i] & VF_BODY_F_DRYDOCK) {
             memset(g_bodies.vel[i], 0, 12u);
             memset(g_bodies.ang_vel[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u);
+            memset(g_bodies.torque_acc[i], 0, 12u);
             /* Soft level-out to horizon preserving yaw */
             float fwd_loc[3] = { 0.0f, 0.0f, 1.0f };
             float fwd_w[3];
@@ -393,14 +336,50 @@ void vf_body_step_all(float dt) {
             vf_quat_nlerp(g_bodies.quat[i], g_bodies.quat[i], q_level, 0.12f);
             continue;
         }
-        if (g_bodies.flags[i] & VF_BODY_F_LOCKED) {
+        if (g_bodies.flags[i] & (VF_BODY_F_LOCKED | VF_BODY_F_COUPLED)) {
             memset(g_bodies.vel[i], 0, 12u);
             memset(g_bodies.ang_vel[i], 0, 12u);
+            memset(g_bodies.force_acc[i], 0, 12u);
+            memset(g_bodies.torque_acc[i], 0, 12u);
             continue;
         }
 
-        /* Free 6-DOF semi-implicit Euler */
-        g_bodies.vel[i][1] -= 9.81f * dt;
+        /* Free 6-DOF semi-implicit Euler with world force/torque accumulators & exact inertia tensor */
+        float inv_m = g_bodies.inv_mass[i];
+        g_bodies.vel[i][0] += (g_bodies.force_acc[i][0] * inv_m) * dt;
+        g_bodies.vel[i][1] += (g_bodies.force_acc[i][1] * inv_m - 9.81f) * dt;
+        g_bodies.vel[i][2] += (g_bodies.force_acc[i][2] * inv_m) * dt;
+
+        float t_loc[3], a_loc[3], a_w[3];
+        vf_quat_inv_rot_vec3(t_loc, g_bodies.quat[i], g_bodies.torque_acc[i]);
+        a_loc[0] = t_loc[0] * g_bodies.inv_inertia[i][0];
+        a_loc[1] = t_loc[1] * g_bodies.inv_inertia[i][1];
+        a_loc[2] = t_loc[2] * g_bodies.inv_inertia[i][2];
+        vf_quat_rot_vec3(a_w, g_bodies.quat[i], a_loc);
+        for (int k = 0; k < 3; ++k) g_bodies.ang_vel[i][k] += a_w[k] * dt;
+
+        /* Aerodynamic drag + hard safety clamps (|vel| <= 80, |ang_vel| <= 6 rad/s) */
+        float lin_damp = 1.0f - 0.6f * dt;
+        float ang_damp = 1.0f - 2.5f * dt;
+        if (lin_damp < 0.0f) lin_damp = 0.0f;
+        if (ang_damp < 0.0f) ang_damp = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            g_bodies.vel[i][k]     *= lin_damp;
+            g_bodies.ang_vel[i][k] *= ang_damp;
+        }
+        float v2 = g_bodies.vel[i][0]*g_bodies.vel[i][0] + g_bodies.vel[i][1]*g_bodies.vel[i][1] + g_bodies.vel[i][2]*g_bodies.vel[i][2];
+        if (v2 > 6400.0f) {
+            float sc = 80.0f / sqrtf(v2);
+            for (int k = 0; k < 3; ++k) g_bodies.vel[i][k] *= sc;
+        }
+        float w2 = g_bodies.ang_vel[i][0]*g_bodies.ang_vel[i][0] + g_bodies.ang_vel[i][1]*g_bodies.ang_vel[i][1] + g_bodies.ang_vel[i][2]*g_bodies.ang_vel[i][2];
+        if (w2 > 36.0f) {
+            float sc = 6.0f / sqrtf(w2);
+            for (int k = 0; k < 3; ++k) g_bodies.ang_vel[i][k] *= sc;
+        }
+        memset(g_bodies.force_acc[i], 0, 12u);
+        memset(g_bodies.torque_acc[i], 0, 12u);
+
         for (int k = 0; k < 3; ++k) g_bodies.pos[i][k] += g_bodies.vel[i][k] * dt;
 
         float wx = g_bodies.ang_vel[i][0], wy = g_bodies.ang_vel[i][1], wz = g_bodies.ang_vel[i][2];
@@ -434,49 +413,14 @@ void vf_body_step_all(float dt) {
             g_bodies.vel[i][0] *= 0.88f; g_bodies.vel[i][2] *= 0.88f;
             g_bodies.ang_vel[i][0] *= 0.85f; g_bodies.ang_vel[i][1] *= 0.85f; g_bodies.ang_vel[i][2] *= 0.85f;
         }
-        step_body_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
+        vf_body_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
     }
 
-    /* 2. Analytical kinematic update for child bodies in topological depth order (1 -> 2) */
-    for (uint8_t d = 1u; d <= VF_BODY_MAX_DEPTH; ++d) {
-        for (uint16_t i = 1u; i < VF_BODY_MAX; ++i) {
-            if (!g_bodies.used[i] || !(g_bodies.flags[i] & VF_BODY_F_CHILD)) continue;
-            if (g_bodies.depth[i] != d) continue;
-            uint16_t p = g_bodies.parent_id[i];
-            if (p >= VF_BODY_MAX || !g_bodies.used[p]) continue;
+    /* 2. Follow transforms for body-to-body coupled craft */
+    vf_subspace_apply_coupled_bodies();
 
-            uint16_t nid = g_bodies.rs_node_id[i];
-            uint8_t val = (nid != VF_RS_NONE && nid < VF_RS_MAX_NODES && g_rs.used[nid])
-                        ? g_rs.visual_power[nid] : 0u;
-
-            if (g_bodies.joint_mode[i] == VF_HINGE_MODE_SERVO) {
-                float target = (float)val * (VF_TAU_F / 256.0f);
-                g_bodies.joint_target[i] = target;
-                float diff = target - g_bodies.joint_angle[i];
-                if (diff > VF_PI_F)  diff -= VF_TAU_F;
-                if (diff < -VF_PI_F) diff += VF_TAU_F;
-                float max_step = 4.0f * dt;
-                if (fabsf(diff) <= max_step) g_bodies.joint_angle[i] = target;
-                else g_bodies.joint_angle[i] = wrap_angle_tau(g_bodies.joint_angle[i] + ((diff > 0.0f) ? max_step : -max_step));
-            } else {
-                int8_t s = (int8_t)val; /* 0=stop, +1..+127=CW, -1..-128=CCW */
-                g_bodies.joint_angle[i] = wrap_angle_tau(g_bodies.joint_angle[i] + (float)s * (0.04f * dt));
-            }
-
-            float av[3], q_loc[4];
-            vf_axis_vec3(g_bodies.joint_axis[i], av);
-            vf_quat_from_axis_angle(q_loc, av, g_bodies.joint_angle[i]);
-            vf_quat_mul(g_bodies.quat[i], g_bodies.quat[p], q_loc);
-            vf_quat_norm(g_bodies.quat[i]);
-
-            float pp_w[3], pc_w[3];
-            vf_quat_rot_vec3(pp_w, g_bodies.quat[p], g_bodies.pivot_parent[i]);
-            vf_quat_rot_vec3(pc_w, g_bodies.quat[i], g_bodies.pivot_child[i]);
-            for (int k = 0; k < 3; ++k) g_bodies.pos[i][k] = g_bodies.pos[p][k] + pp_w[k] - pc_w[k];
-
-            step_body_carry_player(i, g_bodies.prev_pos[i], g_bodies.prev_quat[i]);
-        }
-    }
+    /* 3. Analytical kinematic update for child joints (hinge_360 & linear_slider, depth 1..2) */
+    vf_subspace_step_joints(dt);
 }
 
 void vf_body_build_render_xforms(vf_vk_body_xform_t *out64, float alpha) {

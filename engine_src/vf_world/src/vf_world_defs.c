@@ -98,7 +98,6 @@ const vf_light_rt_spec_t VF_LIGHT_RT_SPECS[VF_LIGHT_RT_COUNT] = {
     { "sea_lantern",       1257u, 1257u, 1257u, 0u,                190u, 245u, 255u, 17u, 0u, VF_SOUND_GLASS, 15u },
     { "shroomlight",       1258u, 1258u, 1258u, 0u,                255u, 185u,  85u, 17u, 0u, VF_SOUND_WOOD,  18u },
     { "jack_o_lantern",    1259u, 1263u, 1263u, 0u,                255u, 185u,  80u, 17u, 0u, VF_SOUND_WOOD,  22u },
-    { "redstone_lamp",     1260u, 1260u, 1260u, 0u,                255u, 205u, 125u, 17u, 0u, VF_SOUND_GLASS, 18u },
     { "ochre_froglight",   1261u, 1261u, 1261u, 0u,                255u, 235u, 175u, 17u, 0u, VF_SOUND_GLASS, 15u },
     { "verdant_froglight", 1262u, 1262u, 1262u, 0u,                175u, 255u, 195u, 17u, 0u, VF_SOUND_GLASS, 15u }
 };

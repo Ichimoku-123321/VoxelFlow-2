@@ -8,10 +8,12 @@ vf_drum_pool_t      g_bb_drums;
 void vf_rs_compile_dirty(vf_rs_world_t *rs) {
     if (!rs->dirty_graph) return;
     rs->dirty_graph     = 0u;
+    rs->topo_gen++;
     rs->driver_count    = 0u;
     rs->op_count        = 0u;
     rs->island_count    = 0u;
     rs->used_node_count = 0u;
+    rs->imu_count       = 0u;
     memset(rs->islands, 0, sizeof(rs->islands));
     memset(rs->active_mask, 0, sizeof(rs->active_mask));
 
@@ -67,6 +69,9 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
             }
             uint16_t ub = rs->body_id[u];
             uint8_t  uk = rs->kind[u];
+            if (uk == VF_RS_KIND_IMU && rs->imu_count < VF_RS_MAX_IMUS) {
+                rs->imu_nodes[rs->imu_count++] = u;
+            }
             int32_t  ux = rs->wx[u], uy = rs->wy[u], uz = rs->wz[u];
             for (int d = 0; d < 6; ++d) {
                 if (uk == VF_RS_KIND_BUS && ((rs->conn_mask[u] & (1u << d)) == 0u)) continue;
@@ -94,8 +99,8 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
         vf_rs_wake_island(rs, isl);
     }
 
-    /* 2. 0-1 BFS from every driver -> populate (driver_net, dist, clamp/port)
-     *    dist_code encoding: 0x00 = pure 8-bit bus/direct, 0x80..0x8F = 4-bit clamped dust dist 0..15 */
+    /* 2. 0-1 BFS from every driver -> populate (driver_net, dist, port)
+     *    dist_code encoding: 0x00 = pure 8-bit bus/direct, 0x80..0x8F = 8-bit dust visual dist 0..15 (16 blocks) */
     for (uint16_t ui = 0u; ui < rs->used_node_count; ++ui) {
         uint16_t drv = rs->used_nodes[ui];
         int is_bridge_dst = 0;
@@ -113,10 +118,12 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
         uint16_t db = rs->body_id[drv];
         int32_t dx0 = rs->wx[drv], dy0 = rs->wy[drv], dz0 = rs->wz[drv];
         int is_drum  = (k == VF_RS_KIND_DRUM);
+        int is_helm  = (k == VF_RS_KIND_HELM);
+        int is_multi = is_drum || is_helm;
         int dir_only = (k == VF_RS_KIND_REPEATER || k == VF_RS_KIND_COMPARATOR || k == VF_RS_KIND_OBSERVER ||
                         k == VF_RS_KIND_MUX || k == VF_RS_KIND_REG || k == VF_RS_KIND_ALU);
         int f_out    = (rs->facing[drv] < 6u) ? (int)rs->facing[drv] : 0;
-        int pass_cnt = is_drum ? 6 : 1;
+        int pass_cnt = is_drum ? 6 : (is_helm ? 4 : 1);
 
         #define VF_RS_ROUTE_PIN(NB, APPROACH_DIR, DIST_CODE, PORT3) do { \
             uint8_t _nk = rs->kind[(NB)]; \
@@ -147,19 +154,24 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
                 } else if (_in_side == VF_RS_LEFT[_nf] || _in_side == VF_RS_RIGHT[_nf]) { \
                     vf_rs_add_drv_slot(s_b_drv[(NB)], s_b_dst[(NB)], s_b_meta[(NB)], &s_b_cnt[(NB)], 4u, drv, (DIST_CODE), (PORT3)); \
                 } \
+            } else if (_nk == VF_RS_KIND_COUPLER) { \
+                uint8_t _nf = (uint8_t)(rs->facing[(NB)] % 6u); \
+                if (_in_side == VF_RS_OPP[_nf]) { \
+                    vf_rs_add_drv_slot(s_tmp_drv[(NB)], s_tmp_dst[(NB)], s_tmp_meta[(NB)], &s_tmp_cnt[(NB)], 8u, drv, (DIST_CODE), (PORT3)); \
+                } \
             } else { \
                 vf_rs_add_drv_slot(s_tmp_drv[(NB)], s_tmp_dst[(NB)], s_tmp_meta[(NB)], &s_tmp_cnt[(NB)], 8u, drv, (DIST_CODE), (PORT3)); \
             } \
         } while (0)
 
         for (int ppass = 0; ppass < pass_cnt; ++ppass) {
-            uint8_t  cur_port = is_drum ? (uint8_t)ppass : 7u;
+            uint8_t  cur_port = is_multi ? (uint8_t)ppass : 7u;
             uint32_t qh = 0u, qt = 0u, q_cnt = 0u;
             memset(s_dist, 0xFF, sizeof(s_dist));
             memset(s_inq, 0, sizeof(s_inq));
 
             for (int d = 0; d < 6; ++d) {
-                if (is_drum && d != ppass) continue;
+                if (is_multi && d != ppass) continue;
                 if (dir_only && d != f_out) continue;
                 if (k == VF_RS_KIND_BUS && ((rs->conn_mask[drv] & (1u << d)) == 0u)) continue;
                 uint16_t nb = vf_rs_find(rs, db, dx0 + VF_RS_DX[d], dy0 + VF_RS_DY[d], dz0 + VF_RS_DZ[d]);
@@ -210,7 +222,7 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs) {
                     uint8_t step_d;
                     if (nbk == VF_RS_KIND_WIRE) {
                         if (u_clamped == 0u) {
-                            step_d = 0x80u; /* 8-bit bus saturates to 15 on dust entry */
+                            step_d = 0x80u; /* 8-bit dust entry: full byte 0..255, visual dist 0..15 */
                         } else {
                             if (u_d4 >= 15u) continue;
                             step_d = (uint8_t)(0x80u | (u_d4 + 1u));

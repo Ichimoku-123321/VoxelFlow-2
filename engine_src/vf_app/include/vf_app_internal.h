@@ -17,6 +17,11 @@ void load_world_file(void);
 
 
 int vf_app_try_use_rmb(void);
+extern uint8_t g_helm_lmb;
+extern uint8_t g_helm_rmb_ticks;
+void vf_cmd_reset_palette(void);
+int  vf_cmd_parse_line_depth(const char *line, int depth);
+int  vf_cmd_exec_file_depth(const char *path, int depth);
 
 
 typedef struct vf_save_plyr_chunk {

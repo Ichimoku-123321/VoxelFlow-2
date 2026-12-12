@@ -45,6 +45,17 @@ void vf_rs_step(vf_rs_world_t *rs) {
         cur = nxt;
     }
 
+    /* 2b. Sync IMU sensors (ext_input -> net_val/state/visual_power) before bridges & island eval */
+    for (uint8_t ii = 0u; ii < rs->imu_count; ++ii) {
+        uint16_t id = rs->imu_nodes[ii];
+        if (id < VF_RS_MAX_NODES && rs->used[id] && rs->kind[id] == VF_RS_KIND_IMU) {
+            uint8_t iv = rs->ext_input[id];
+            rs->net_val[id]      = iv;
+            rs->state[id]        = iv;
+            rs->visual_power[id] = iv;
+        }
+    }
+
     /* 3. Apply docking bridges (8D Aeronautics cross-island links) */
     for (uint16_t b = 0u; b < rs->bridge_count; ++b) {
         if (!rs->bridges[b].active) continue;
@@ -53,7 +64,6 @@ void vf_rs_step(vf_rs_world_t *rs) {
             uint8_t sk = rs->kind[s];
             uint8_t sv = (sk == VF_RS_KIND_WIRE || sk == VF_RS_KIND_BUS)
                        ? rs->state[s] : rs->net_val[s];
-            if (!rs->bridges[b].is_byte_bus && sv > 15u) sv = 15u;
             if (rs->net_val[d] != sv) {
                 rs->net_val[d]     = sv;
                 rs->pending_val[d] = sv;
@@ -193,7 +203,6 @@ void vf_rs_step(vf_rs_world_t *rs) {
     for (uint16_t ui = 0u; ui < rs->used_node_count; ++ui) {
         uint16_t id = rs->used_nodes[ui];
         if (decay_burn && rs->burnout_cnt[id] > 0u) rs->burnout_cnt[id]--;
-        if (rs->cooldown[id] > 0u) rs->cooldown[id]--;
         rs->prev_state[id] = rs->state[id];
         uint8_t k = rs->kind[id];
         if (k == VF_RS_KIND_WIRE) {
@@ -202,10 +211,17 @@ void vf_rs_step(vf_rs_world_t *rs) {
             rs->visual_power[id] = p;
             rs->wire_dist[id]    = wd;
             rs->state[id]        = p;
-        } else if (k == VF_RS_KIND_BUS || k == VF_RS_KIND_ANCHOR || k == VF_RS_KIND_HINGE) {
+        } else if (k == VF_RS_KIND_BUS || k == VF_RS_KIND_ANCHOR || k == VF_RS_KIND_HINGE ||
+                   k == VF_RS_KIND_SLIDER || k == VF_RS_KIND_COUPLER ||
+                   k == VF_RS_KIND_PROPELLER || k == VF_RS_KIND_BALLOON) {
             uint8_t p = vf_rs_eval_slice(rs, rs->drv_start[id], rs->drv_count[id]);
             rs->visual_power[id] = p;
             rs->state[id]        = p;
+        } else if (k == VF_RS_KIND_IMU) {
+            uint8_t iv = rs->ext_input[id];
+            rs->net_val[id]      = iv;
+            rs->state[id]        = iv;
+            rs->visual_power[id] = iv;
         } else {
             rs->visual_power[id] = rs->net_val[id];
         }

@@ -1,5 +1,84 @@
 #include "vf_redstone_internal.h"
 
+uint16_t g_seated_helm_nid = VF_RS_NONE;
+
+/* Right-hand rule (Front x Up = Right): [facing & 3][ch 0..3] -> world_port (0..3)
+ * ch0=Front(W/S), ch1=Right(A/D), ch2=Left(Space/Shift), ch3=Back(LMB/RMB) */
+static const uint8_t VF_HELM_SIDE_LUT[4][4] = {
+    { 0u, 2u, 3u, 1u }, /* 0: N(-Z) */
+    { 1u, 3u, 2u, 0u }, /* 1: S(+Z) */
+    { 2u, 1u, 0u, 3u }, /* 2: E(+X) */
+    { 3u, 0u, 1u, 2u }  /* 3: W(-X) */
+};
+
+uint8_t vf_rs_helm_alloc_slot(vf_rs_world_t *rs, uint16_t nid) {
+    if (!rs || nid >= VF_RS_MAX_NODES || !rs->used[nid]) return VF_RS_PORT_NONE;
+    uint8_t cur = rs->port_slot[nid];
+    if (cur >= VF_RS_HELM_SLOT_BASE && cur < VF_RS_MAX_PORT_SLOTS) return cur;
+    uint64_t inv = ~rs->helm_slot_mask;
+    if (inv == 0ULL) return VF_RS_PORT_NONE;
+    uint32_t bit = (uint32_t)__builtin_ctzll(inv);
+    rs->helm_slot_mask |= (1ULL << bit);
+    uint8_t slot = (uint8_t)(VF_RS_HELM_SLOT_BASE + bit);
+    rs->port_slot[nid] = slot;
+    memset(rs->port_out[slot], 0, 8u);
+    return slot;
+}
+
+void vf_rs_helm_free_slot(vf_rs_world_t *rs, uint16_t nid) {
+    if (!rs || nid >= VF_RS_MAX_NODES) return;
+    uint8_t slot = rs->port_slot[nid];
+    if (slot >= VF_RS_HELM_SLOT_BASE && slot < VF_RS_MAX_PORT_SLOTS) {
+        uint32_t bit = (uint32_t)(slot - VF_RS_HELM_SLOT_BASE);
+        memset(rs->port_out[slot], 0, 8u);
+        rs->helm_slot_mask &= ~(1ULL << bit);
+        rs->port_slot[nid] = VF_RS_PORT_NONE;
+        if (rs->used[nid]) vf_rs_wake_island(rs, rs->island_id[nid]);
+    }
+}
+
+void vf_rs_helm_set_inputs(vf_rs_world_t *rs, uint16_t nid,
+                           uint8_t w, uint8_t s, uint8_t a, uint8_t d,
+                           uint8_t sp, uint8_t sh, uint8_t lmb, uint8_t rmb)
+{
+    if (!rs || nid >= VF_RS_MAX_NODES || !rs->used[nid] || rs->kind[nid] != VF_RS_KIND_HELM) return;
+    uint8_t slot = rs->port_slot[nid];
+    if (slot < VF_RS_HELM_SLOT_BASE || slot >= VF_RS_MAX_PORT_SLOTS) return;
+    w   = (uint8_t)(w   != 0u); s   = (uint8_t)(s   != 0u);
+    a   = (uint8_t)(a   != 0u); d   = (uint8_t)(d   != 0u);
+    sp  = (uint8_t)(sp  != 0u); sh  = (uint8_t)(sh  != 0u);
+    lmb = (uint8_t)(lmb != 0u); rmb = (uint8_t)(rmb != 0u);
+
+    uint8_t ch0 = (uint8_t)(int8_t)(((int)w  - (int)s)  * 127);
+    uint8_t ch1 = (uint8_t)(int8_t)(((int)d  - (int)a)  * 127);
+    uint8_t ch2 = (uint8_t)(int8_t)(((int)sp - (int)sh) * 127);
+    uint8_t ch3 = (uint8_t)((0u - (uint32_t)rmb) | ((0u - (uint32_t)lmb) & 127u));
+
+    const uint8_t *lut = VF_HELM_SIDE_LUT[rs->facing[nid] & 3u];
+    uint8_t *po = rs->port_out[slot];
+    uint8_t p0 = lut[0], p1 = lut[1], p2 = lut[2], p3 = lut[3];
+    uint8_t changed = (uint8_t)((po[p0] ^ ch0) | (po[p1] ^ ch1) | (po[p2] ^ ch2) | (po[p3] ^ ch3));
+    po[p0] = ch0;
+    po[p1] = ch1;
+    po[p2] = ch2;
+    po[p3] = ch3;
+    po[4]  = 0u;
+    po[5]  = 0u;
+    if (changed != 0u) {
+        uint8_t best = ch0;
+        if (ch1 > best) best = ch1;
+        if (ch2 > best) best = ch2;
+        if (ch3 > best) best = ch3;
+        rs->net_val[nid] = best;
+        rs->state[nid]   = best;
+        vf_rs_wake_island(rs, rs->island_id[nid]);
+    }
+}
+
+void vf_rs_helm_release(vf_rs_world_t *rs, uint16_t nid) {
+    vf_rs_helm_set_inputs(rs, nid, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+}
+
 void bb_ensure_procedural_textures(void) {
     if (g_bb_tex_uploaded) return;
     if (!g_vf_hooks.is_vk_active || !g_vf_hooks.is_vk_active()) return;
@@ -38,6 +117,11 @@ void bb_ensure_procedural_textures(void) {
         if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
         if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
     }
+    for (uint32_t layer = VF_RS8B_TEX_HELM; layer <= VF_RS8B_TEX_BALLOON; ++layer) {
+        vf_bb_gen_tex16(layer, rgba16);
+        if (g_vf_hooks.upload_sprite_rgba) g_vf_hooks.upload_sprite_rgba(layer, rgba16, 16u, 16u);
+        if (g_vf_hooks.upload_ui_icon)     g_vf_hooks.upload_ui_icon(layer, rgba16);
+    }
     g_bb_tex_uploaded = 1;
 }
 
@@ -53,11 +137,17 @@ void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
         if (d < VF_BB_MAX_DRUMS) {
             vf_bb_card_free(&g_bb_cards, g_bb_drums.card_id[d]);
             vf_bb_drum_free(&g_bb_drums, d);
-            memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+            memset(g_rs.port_out[d], 0, VF_BB_PORTS);
+            g_rs.port_slot[prev_id] = VF_RS_PORT_NONE;
             if (g_open_drum == (int)d) g_open_drum = -1;
         }
     }
-    if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_HINGE && rk != VF_RS_KIND_HINGE) {
+    if (prev_id != VF_RS_NONE && g_rs.kind[prev_id] == VF_RS_KIND_HELM && rk != VF_RS_KIND_HELM) {
+        vf_rs_helm_release(&g_rs, prev_id);
+        vf_rs_helm_free_slot(&g_rs, prev_id);
+        if (g_seated_helm_nid == prev_id) g_seated_helm_nid = VF_RS_NONE;
+    }
+    if (prev_id != VF_RS_NONE && (g_rs.kind[prev_id] == VF_RS_KIND_HINGE || g_rs.kind[prev_id] == VF_RS_KIND_SLIDER) && rk != g_rs.kind[prev_id]) {
         if (g_vf_hooks.on_hinge_detach) g_vf_hooks.on_hinge_detach(prev_id);
     }
     uint16_t nid = vf_rs_set_node(&g_rs, body_id, wx, wy, wz, rk, meta & 7u, param);
@@ -65,6 +155,7 @@ void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
         uint8_t d = vf_bb_drum_alloc(&g_bb_drums, nid);
         g_rs.drum_id[nid] = d;
         if (d < VF_BB_MAX_DRUMS) {
+            g_rs.port_slot[nid] = d;
             uint8_t cid = vf_bb_card_alloc(&g_bb_cards, "COUNTER_255");
             if (cid > 0u) {
                 vf_bb_card_load_preset(&g_bb_cards, cid, 0);
@@ -72,7 +163,10 @@ void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz,
             }
         }
     }
-    if (nid != VF_RS_NONE && rk == VF_RS_KIND_HINGE && prev_id != nid) {
+    if (nid != VF_RS_NONE && rk == VF_RS_KIND_HELM && g_rs.port_slot[nid] == VF_RS_PORT_NONE) {
+        (void)vf_rs_helm_alloc_slot(&g_rs, nid);
+    }
+    if (nid != VF_RS_NONE && (rk == VF_RS_KIND_HINGE || rk == VF_RS_KIND_SLIDER) && prev_id != nid) {
         if (g_vf_hooks.on_hinge_attach) g_vf_hooks.on_hinge_attach(body_id, wx, wy, wz, meta & 7u, nid);
     }
 
@@ -139,6 +233,14 @@ void rs_step_world(void) {
                 g_rs.ext_input[id] = lvl;
                 vf_rs_wake_island(&g_rs, g_rs.island_id[id]);
             }
+        } else if (k == VF_RS_KIND_IMU) {
+            uint8_t iv = g_rs.ext_input[id];
+            if (g_rs.net_val[id] != iv || g_rs.visual_power[id] != iv) {
+                g_rs.net_val[id]      = iv;
+                g_rs.state[id]        = iv;
+                g_rs.visual_power[id] = iv;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[id]);
+            }
         }
     }
 
@@ -163,8 +265,8 @@ void rs_step_world(void) {
             for (int p = 0; p < 6; ++p) {
                 uint8_t ov = g_bb_drums.out_port[d][p];
                 if (ov > best_out) best_out = ov;
-                if (g_rs.drum_port_out[d][p] != ov) {
-                    g_rs.drum_port_out[d][p] = ov;
+                if (g_rs.port_out[d][p] != ov) {
+                    g_rs.port_out[d][p] = ov;
                     any_ch = 1;
                 }
             }
@@ -279,7 +381,7 @@ void vf_stone_drum_ui_action(int drum_idx, int action, int arg0, int arg1) {
             for (int p = 0; p < 6; ++p) {
                 uint8_t ov = g_bb_drums.out_port[d][p];
                 if (ov > best_out) best_out = ov;
-                g_rs.drum_port_out[d][p] = ov;
+                g_rs.port_out[d][p] = ov;
             }
             g_rs.net_val[nid] = best_out;
             g_rs.state[nid]   = best_out;
@@ -319,8 +421,43 @@ int vf_stone_get_look_rs_hud(char *out_buf, int cap) {
                      (unsigned)g_bb_drums.out_port[d][2], (unsigned)g_bb_drums.out_port[d][3]);
             return 1;
         }
+    } else if (rk == VF_RS_KIND_HELM) {
+        uint8_t ps = g_rs.port_slot[rid];
+        int8_t c0 = 0, c1 = 0, c2 = 0; uint8_t c3 = 0u;
+        if (ps >= VF_RS_HELM_SLOT_BASE && ps < VF_RS_MAX_PORT_SLOTS) {
+            const uint8_t *lut = VF_HELM_SIDE_LUT[f];
+            c0 = (int8_t)g_rs.port_out[ps][lut[0]];
+            c1 = (int8_t)g_rs.port_out[ps][lut[1]];
+            c2 = (int8_t)g_rs.port_out[ps][lut[2]];
+            c3 = g_rs.port_out[ps][lut[3]];
+        }
+        snprintf(out_buf, (size_t)cap, "ШТУРВАЛ [%s] F:%+d R:%+d U:%+d B:%u  |  ПКМ: сесть",
+                 DIR4[f], (int)c0, (int)c1, (int)c2, (unsigned)c3);
+        return 1;
+    } else if (rk == VF_RS_KIND_SLIDER) {
+        snprintf(out_buf, (size_t)cap, "СЛАЙДЕР SIG:%u (%+d)  |  ПКМ: POS/VEL", (unsigned)pwr, (int)(int8_t)pwr);
+        return 1;
+    } else if (rk == VF_RS_KIND_COUPLER) {
+        snprintf(out_buf, (size_t)cap, "СТЫКОВЩИК [%s] %s  |  ПКМ: TX/RX",
+                 (g_rs.param[rid] & 1u) ? "RX" : "TX", pwr ? "ЗАХВАТ" : "СВОБОДЕН");
+        return 1;
+    } else if (rk == VF_RS_KIND_PROPELLER) {
+        snprintf(out_buf, (size_t)cap, "ВИНТ ТЯГА:%+d (%.0f Н)", (int)(int8_t)pwr, (float)(int8_t)pwr * (4000.0f / 127.0f));
+        return 1;
+    } else if (rk == VF_RS_KIND_BALLOON) {
+        snprintf(out_buf, (size_t)cap, "БАЛЛОН КЛАПАН:%+d", (int)(int8_t)pwr);
+        return 1;
+    } else if (rk == VF_RS_KIND_IMU) {
+        static const char *IMU6[6] = { "ROLL", "PITCH", "YAW", "ALT", "SPEED", "GYRO" };
+        uint8_t m = (uint8_t)(g_rs.param[rid] % 6u);
+        if (m == 0u || m == 1u || m == 5u) {
+            snprintf(out_buf, (size_t)cap, "IMU [%s] VAL:%+d  |  ПКМ: режим", IMU6[m], (int)(int8_t)pwr);
+        } else {
+            snprintf(out_buf, (size_t)cap, "IMU [%s] VAL:%u  |  ПКМ: режим", IMU6[m], (unsigned)pwr);
+        }
+        return 1;
     } else if (rk == VF_RS_KIND_WIRE) {
-        snprintf(out_buf, (size_t)cap, "ПЫЛЬ [SIG:%u/15]", (unsigned)pwr);
+        snprintf(out_buf, (size_t)cap, "ПЫЛЬ [SIG:%u/255]", (unsigned)pwr);
         return 1;
     }
     out_buf[0] = '\0';

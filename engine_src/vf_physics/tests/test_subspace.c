@@ -114,19 +114,19 @@ static void test_hinge_servo_motor_and_depth_limit(void) {
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 0u);
     g_bb_cards.code[cid][1] = vf_bb_enc_out(1u, 0u, 0u, 0u);
     g_bb_cards.code[cid][2] = vf_bb_enc_wait_ticks(64u);
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 40; ++t) { rs_step_world(); vf_body_step_all(DT); }
     assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 0.0f, 1.0f));
 
     /* 2) Servo: 64 -> 90 deg */
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 64u);
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 64; ++t) { rs_step_world(); vf_body_step_all(DT); }
     assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 90.0f, 1.0f));
 
     /* 3) Servo: 128 -> 180 deg */
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 128u);
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 64; ++t) { rs_step_world(); vf_body_step_all(DT); }
     assert(approx_f(g_bodies.joint_angle[c1] * (180.0f / VF_PI_F), 180.0f, 1.0f));
 
@@ -134,18 +134,18 @@ static void test_hinge_servo_motor_and_depth_limit(void) {
     assert(vf_body_toggle_hinge_mode(h_nid) == VF_HINGE_MODE_MOTOR);
     float a0 = g_bodies.joint_angle[c1];
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 0u);
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
     assert(approx_f(g_bodies.joint_angle[c1], a0, 1e-5f));
 
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 64u); /* +64 CW */
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
     float a_cw = g_bodies.joint_angle[c1];
     assert(a_cw > a0 + 0.3f);
 
     g_bb_cards.code[cid][0] = vf_bb_enc_ldi(0u, 192u); /* int8_t(-64) CCW */
-    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    vf_bb_drum_reset(&g_bb_drums, d); memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     for (int t = 0; t < 16; ++t) { rs_step_world(); vf_body_step_all(DT); }
     float a_ccw = g_bodies.joint_angle[c1];
     assert(a_ccw < a_cw - 0.3f);

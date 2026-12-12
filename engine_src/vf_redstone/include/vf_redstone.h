@@ -32,6 +32,11 @@ extern "C" {
 #define VF_RS_MAX_EVENTS      4096u  /* 1 << 12 */
 #define VF_RS_ISLAND_BUDGET   256u   /* 1 << 8 ops/tick per island (anti-starvation) */
 #define VF_RS_NONE            0xFFFFu
+#define VF_RS_MAX_PORT_SLOTS  128u   /* 0..63 = DRUM, 64..127 = HELM */
+#define VF_RS_HELM_SLOT_BASE  64u
+#define VF_RS_MAX_HELMS       64u
+#define VF_RS_PORT_NONE       0xFFu
+#define VF_RS_MAX_IMUS        64u
 
 #define VF_RS_OP_FLAG_8BIT        0x01u
 #define VF_RS_OP_FLAG_CYCLE_BREAK 0x80u /* Kahn detected 0-tick combinational loop */
@@ -132,7 +137,7 @@ typedef struct vf_rs_world {
     uint8_t  pending_val[VF_RS_MAX_NODES];  /* Latest scheduled target (prevents wheel event spam) */
     uint8_t  burnout_cnt[VF_RS_MAX_NODES];  /* 0-tick loop burnout counter */
     uint8_t  burnout_cd[VF_RS_MAX_NODES];   /* Cooldown active flag/ticks when burned out */
-    uint8_t  cooldown[VF_RS_MAX_NODES];     /* Piston stroke cooldown */
+    uint8_t  port_slot[VF_RS_MAX_NODES];    /* 0..63 DRUM, 64..127 HELM, 0xFF single-output */
     uint8_t  island_id[VF_RS_MAX_NODES];
     uint8_t  conn_mask[VF_RS_MAX_NODES];    /* 8B: 6-bit face mask for redstone_bus (0x3F = all) */
     uint8_t  mirror[VF_RS_MAX_NODES];       /* 8B: 1-bit L<->R pin mirror for MUX/REG/ALU */
@@ -157,7 +162,10 @@ typedef struct vf_rs_world {
     uint8_t  visual_power[VF_RS_MAX_NODES];
     uint8_t  wire_dist[VF_RS_MAX_NODES];    /* 0..15 visual attenuation distance for dust render */
     uint8_t  ext_input[VF_RS_MAX_NODES];    /* Container fill / daylight / plate / lever / button */
-    uint8_t  drum_port_out[64][8];          /* 8B: per-port N/S/E/W/U/D latched Drum outputs (stride 8 = 1<<3) */
+    _Alignas(64) uint8_t port_out[VF_RS_MAX_PORT_SLOTS][8]; /* Unified multi-port bank: 0..63 DRUM, 64..127 HELM */
+    uint64_t helm_slot_mask;                /* 64-bit occupancy mask for helm slots 64..127 */
+    uint16_t imu_nodes[VF_RS_MAX_IMUS];     /* Compact dense list of active IMU node IDs */
+    uint8_t  imu_count;
     uint16_t used_nodes[VF_RS_MAX_NODES];   /* Dense island-grouped active node IDs */
     uint16_t used_node_count;
     uint16_t node_count;
@@ -189,16 +197,10 @@ typedef struct vf_rs_world {
     vf_rs_event_t  events[VF_RS_MAX_EVENTS];
     int16_t        ev_free_head;
     uint32_t       tick;
+    uint32_t       topo_gen;
 } vf_rs_world_t;
 
-static inline void vf_rs_init(vf_rs_world_t *rs) {
-    memset(rs, 0, sizeof(*rs));
-    for (uint32_t i = 0u; i < VF_RS_HASH_CAP; ++i) rs->hash_val[i] = VF_RS_NONE;
-    for (uint32_t i = 0u; i < VF_RS_WHEEL_SLOTS; ++i) rs->wheel_head[i] = -1;
-    for (uint32_t i = 0u; i + 1u < VF_RS_MAX_EVENTS; ++i) rs->events[i].next = (int16_t)(i + 1u);
-    rs->events[VF_RS_MAX_EVENTS - 1u].next = -1;
-    rs->ev_free_head = 0;
-}
+void     vf_rs_init(vf_rs_world_t *rs);
 
 static inline uint16_t vf_rs_find(const vf_rs_world_t *rs, uint16_t body_id, int32_t x, int32_t y, int32_t z) {
     uint64_t k = vf_rs_pack_key(body_id, x, y, z);
@@ -212,52 +214,9 @@ static inline uint16_t vf_rs_find(const vf_rs_world_t *rs, uint16_t body_id, int
     return VF_RS_NONE;
 }
 
-static inline void vf_rs_hash_insert(vf_rs_world_t *rs, uint64_t k, uint16_t id) {
-    uint32_t h = vf_rs_hash64(k);
-    for (uint32_t step = 0u; step < VF_RS_HASH_CAP; ++step) {
-        uint32_t idx = (h + step) & VF_RS_HASH_MASK;
-        if (rs->hash_val[idx] == VF_RS_NONE) {
-            rs->hash_key[idx] = k;
-            rs->hash_val[idx] = id;
-            return;
-        }
-    }
-}
-
-/* O(1) backward-shift deletion: zero tombstones, zero full-table rebuilds */
-static inline void vf_rs_hash_erase(vf_rs_world_t *rs, uint64_t k) {
-    uint32_t h = vf_rs_hash64(k);
-    uint32_t hole = VF_RS_HASH_CAP;
-    for (uint32_t step = 0u; step < VF_RS_HASH_CAP; ++step) {
-        uint32_t idx = (h + step) & VF_RS_HASH_MASK;
-        if (rs->hash_val[idx] == VF_RS_NONE) return;
-        if (rs->hash_key[idx] == k) { hole = idx; break; }
-    }
-    if (hole == VF_RS_HASH_CAP) return;
-
-    for (uint32_t step = 1u; step < VF_RS_HASH_CAP; ++step) {
-        uint32_t cur = (hole + step) & VF_RS_HASH_MASK;
-        uint16_t v   = rs->hash_val[cur];
-        if (v == VF_RS_NONE) break;
-        uint32_t ideal     = vf_rs_hash64(rs->hash_key[cur]);
-        uint32_t dist_cur  = (cur - ideal) & VF_RS_HASH_MASK;
-        uint32_t dist_hole = (cur - hole)  & VF_RS_HASH_MASK;
-        if (dist_cur >= dist_hole) {
-            rs->hash_key[hole] = rs->hash_key[cur];
-            rs->hash_val[hole] = v;
-            hole = cur;
-            step = 0u;
-        }
-    }
-    rs->hash_val[hole] = VF_RS_NONE;
-}
-
-static inline void vf_rs_hash_rebuild(vf_rs_world_t *rs) {
-    for (uint32_t i = 0u; i < VF_RS_HASH_CAP; ++i) rs->hash_val[i] = VF_RS_NONE;
-    for (uint16_t id = 0u; id < VF_RS_MAX_NODES; ++id) {
-        if (rs->used[id]) vf_rs_hash_insert(rs, rs->key[id], id);
-    }
-}
+void     vf_rs_hash_insert(vf_rs_world_t *rs, uint64_t k, uint16_t id);
+void     vf_rs_hash_erase(vf_rs_world_t *rs, uint64_t k);
+void     vf_rs_hash_rebuild(vf_rs_world_t *rs);
 
 static inline void vf_rs_wake_island(vf_rs_world_t *rs, uint8_t isl) {
     rs->active_mask[isl >> 6u] |= (1ULL << (isl & 63u));
@@ -281,68 +240,8 @@ static inline int vf_rs_schedule(vf_rs_world_t *rs, uint16_t net_id, uint8_t isl
     return 1;
 }
 
-static inline uint16_t vf_rs_set_node(vf_rs_world_t *rs, uint16_t body_id, int32_t x, int32_t y, int32_t z,
-                                      uint8_t kind, uint8_t facing, uint8_t param)
-{
-    uint16_t id = vf_rs_find(rs, body_id, x, y, z);
-    if (kind == VF_RS_KIND_NONE) {
-        if (id != VF_RS_NONE) {
-            vf_rs_hash_erase(rs, rs->key[id]);
-            rs->used[id]         = 0u;
-            rs->net_val[id]      = 0u;
-            rs->pending_val[id]  = 0u;
-            rs->visual_power[id] = 0u;
-            rs->state[id]        = 0u;
-            rs->prev_state[id]   = 0u;
-            rs->burnout_cd[id]   = 0u;
-            if (rs->node_count > 0u) rs->node_count--;
-            rs->dirty_graph = 1u;
-        }
-        return VF_RS_NONE;
-    }
-
-    int is_new = 0;
-    if (id == VF_RS_NONE) {
-        for (uint32_t k = 0u; k < VF_RS_MAX_NODES; ++k) {
-            uint16_t cand = (uint16_t)((rs->free_hint + k) & VF_RS_NODE_MASK);
-            if (!rs->used[cand]) {
-                id = cand;
-                rs->free_hint = (uint16_t)((cand + 1u) & VF_RS_NODE_MASK);
-                break;
-            }
-        }
-        if (id == VF_RS_NONE) return VF_RS_NONE;
-        rs->used[id] = 1u;
-        rs->node_count++;
-        is_new = 1;
-    }
-
-    uint8_t init_pwr     = (uint8_t)(0u - (uint32_t)(kind == VF_RS_KIND_BLOCK || kind == VF_RS_KIND_TORCH)) & 15u;
-    rs->kind[id]         = kind;
-    rs->facing[id]       = facing & 7u;
-    rs->param[id]        = param;
-    rs->state[id]        = init_pwr;
-    rs->prev_state[id]   = 0u;
-    rs->net_val[id]      = init_pwr;
-    rs->pending_val[id]  = init_pwr;
-    rs->visual_power[id] = init_pwr;
-    rs->ext_input[id]    = (uint8_t)(0u - (uint32_t)(kind == VF_RS_KIND_BLOCK)) & 15u;
-    rs->burnout_cnt[id]  = 0u;
-    rs->burnout_cd[id]   = 0u;
-    rs->cooldown[id]     = 0u;
-    rs->conn_mask[id]    = 0x3Fu;
-    rs->mirror[id]       = 0u;
-    rs->prev_clk[id]     = 0u;
-    rs->drum_id[id]      = 0xFFu;
-    rs->body_id[id]      = body_id;
-    rs->wx[id]           = x;
-    rs->wy[id]           = y;
-    rs->wz[id]           = z;
-    rs->key[id]          = vf_rs_pack_key(body_id, x, y, z);
-    if (is_new) vf_rs_hash_insert(rs, rs->key[id], id);
-    rs->dirty_graph = 1u;
-    return id;
-}
+uint16_t vf_rs_set_node(vf_rs_world_t *rs, uint16_t body_id, int32_t x, int32_t y, int32_t z,
+                        uint8_t kind, uint8_t facing, uint8_t param);
 
 static inline int vf_rs_is_driver_kind(uint8_t k) {
     const uint32_t DRV_MASK =
@@ -350,7 +249,8 @@ static inline int vf_rs_is_driver_kind(uint8_t k) {
         (1u << VF_RS_KIND_COMPARATOR) | (1u << VF_RS_KIND_LEVER) | (1u << VF_RS_KIND_BUTTON) |
         (1u << VF_RS_KIND_PLATE) | (1u << VF_RS_KIND_OBSERVER) | (1u << VF_RS_KIND_DAYLIGHT) |
         (1u << VF_RS_KIND_TARGET) | (1u << VF_RS_KIND_TRIPWIRE) |
-        (1u << VF_RS_KIND_MUX) | (1u << VF_RS_KIND_REG) | (1u << VF_RS_KIND_ALU) | (1u << VF_RS_KIND_DRUM);
+        (1u << VF_RS_KIND_MUX) | (1u << VF_RS_KIND_REG) | (1u << VF_RS_KIND_ALU) | (1u << VF_RS_KIND_DRUM) |
+        (1u << VF_RS_KIND_HELM) | (1u << VF_RS_KIND_IMU);
     return (k < 32u) ? (int)((DRV_MASK >> k) & 1u) : 0;
 }
 
@@ -373,10 +273,10 @@ static inline uint8_t vf_rs_eval_slice(const vf_rs_world_t *rs, uint16_t start, 
         uint8_t  port = (uint8_t)(meta & 7u);
         uint8_t  v    = rs->net_val[dn];
         if (port < 6u) {
-            uint8_t did = rs->drum_id[dn];
-            uint8_t ok  = (uint8_t)(0u - (uint32_t)(did < 64u));
-            uint8_t dv  = rs->drum_port_out[did & 63u][port];
-            v = (uint8_t)((dv & ok) | (v & (uint8_t)~ok));
+            uint8_t ps = rs->port_slot[dn];
+            uint8_t ok = (uint8_t)(0u - (uint32_t)(ps < VF_RS_MAX_PORT_SLOTS));
+            uint8_t pv = rs->port_out[ps & 127u][port];
+            v = (uint8_t)((pv & ok) | (v & (uint8_t)~ok));
         }
         best = (v > best) ? v : best;
     }
@@ -393,10 +293,10 @@ static inline uint8_t vf_rs_eval_slice_wire(const vf_rs_world_t *rs, uint16_t st
         uint8_t  port = (uint8_t)(meta & 7u);
         uint8_t  v    = rs->net_val[dn];
         if (port < 6u) {
-            uint8_t did = rs->drum_id[dn];
-            uint8_t ok  = (uint8_t)(0u - (uint32_t)(did < 64u));
-            uint8_t dv  = rs->drum_port_out[did & 63u][port];
-            v = (uint8_t)((dv & ok) | (v & (uint8_t)~ok));
+            uint8_t ps = rs->port_slot[dn];
+            uint8_t ok = (uint8_t)(0u - (uint32_t)(ps < VF_RS_MAX_PORT_SLOTS));
+            uint8_t pv = rs->port_out[ps & 127u][port];
+            v = (uint8_t)((pv & ok) | (v & (uint8_t)~ok));
         }
         if (v > 0u && dp[i].dist < min_d) min_d = dp[i].dist;
         best = (v > best) ? v : best;
@@ -440,6 +340,14 @@ void vf_rs_compile_dirty(vf_rs_world_t *rs);
 
 /* Step all active islands for 1 game tick */
 void vf_rs_step(vf_rs_world_t *rs);
+
+/* Unified Helm multi-port API (implemented in vf_rs_world.c) */
+uint8_t vf_rs_helm_alloc_slot(vf_rs_world_t *rs, uint16_t nid);
+void    vf_rs_helm_free_slot(vf_rs_world_t *rs, uint16_t nid);
+void    vf_rs_helm_set_inputs(vf_rs_world_t *rs, uint16_t nid,
+                              uint8_t w, uint8_t s, uint8_t a, uint8_t d,
+                              uint8_t sp, uint8_t sh, uint8_t lmb, uint8_t rmb);
+void    vf_rs_helm_release(vf_rs_world_t *rs, uint16_t nid);
 
 static inline uint8_t vf_rs_get_visual_power(const vf_rs_world_t *rs, uint16_t body_id,
                                              int32_t x, int32_t y, int32_t z)

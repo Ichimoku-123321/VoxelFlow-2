@@ -9,6 +9,7 @@
 extern vf_rs_world_t       g_rs;
 extern vf_punchcard_pool_t g_bb_cards;
 extern vf_drum_pool_t      g_bb_drums;
+extern uint16_t            g_seated_helm_nid;
 
 void bb_ensure_procedural_textures(void);
 void rs_sync_block_at_body(uint16_t body_id, int32_t wx, int32_t wy, int32_t wz, uint16_t cell);

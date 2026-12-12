@@ -43,7 +43,8 @@ typedef enum vf_cmd_op {
     VF_CMD_BODY_DRYDOCK = 17u, /* blk_id = bid, meta = 0|1 */
     VF_CMD_BODY_ROT     = 18u, /* blk_id = bid, x0,y0,z0 = float bits (yaw,pitch,roll deg) */
     VF_CMD_BODY_SET     = 19u, /* aux = bid, x0,y0,z0, blk_id, meta */
-    VF_CMD_ASSERT_BODY  = 20u  /* blk_id = bid, meta = 0:active|1:blocks|2:angle, aux = expected */
+    VF_CMD_ASSERT_BODY  = 20u, /* blk_id = bid, meta = 0:active|1:blocks|2:angle, aux = expected */
+    VF_CMD_HELM         = 21u  /* x0,y0,z0, aux=8-bit btn mask, meta=1->blk_id=body_id */
 } vf_cmd_op_t;
 
 typedef struct vf_cmd {

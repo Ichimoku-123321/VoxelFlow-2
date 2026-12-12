@@ -422,5 +422,6 @@ static inline int vf_bb_drum_step_tick(const vf_punchcard_pool_t *cp, vf_drum_po
  *  - Verified 3x5 octal glyphs on ALU top: + - & | ^ < > =
  * ============================================================================ */
 void vf_bb_gen_tex16(uint32_t layer, uint8_t rgba[1024]);
+void vf_bb_gen_tex16_scalar(uint32_t layer, uint8_t rgba[1024]);
 
 #endif /* VF_BABBAGE_H */

@@ -26,9 +26,15 @@ extern "C" {
 #define VF_BODY_F_DRYDOCK       (1u << 1u)
 #define VF_BODY_F_LOCKED        (1u << 2u)
 #define VF_BODY_F_CHILD         (1u << 3u)
+#define VF_BODY_F_COUPLED       (1u << 4u)
+
+#define VF_JOINT_HINGE          0u
+#define VF_JOINT_SLIDER         1u
 
 #define VF_HINGE_MODE_SERVO     0u
 #define VF_HINGE_MODE_MOTOR     1u
+#define VF_SLIDER_MODE_POS      0u
+#define VF_SLIDER_MODE_VEL      1u
 
 #define VF_PI_F                 3.14159265358979323846f
 #define VF_TAU_F                6.28318530717958647692f
@@ -60,14 +66,20 @@ typedef struct vf_body_pool {
     int32_t  min_b[VF_BODY_MAX][3];
     int32_t  max_b[VF_BODY_MAX][3];
 
-    /* Child joint state (hinge_360) */
-    uint8_t  joint_axis[VF_BODY_MAX];   /* 0:+Z, 1:-Z, 2:+X, 3:-X, 4:+Y, 5:-Y */
-    uint8_t  joint_mode[VF_BODY_MAX];   /* 0=Servo, 1=Motor */
+    /* Per-tick world-space force & torque accumulators */
+    float    force_acc[VF_BODY_MAX][3];
+    float    torque_acc[VF_BODY_MAX][3];
+
+    /* Child joint state (hinge_360 & linear_slider) */
+    uint8_t  joint_type[VF_BODY_MAX];   /* 0=VF_JOINT_HINGE, 1=VF_JOINT_SLIDER */
+    uint8_t  joint_axis[VF_BODY_MAX];   /* hinge: vf_axis_vec3; slider: g_rs.facing */
+    uint8_t  joint_mode[VF_BODY_MAX];   /* hinge: 0=Servo,1=Motor; slider: 0=POS,1=VEL */
     float    pivot_parent[VF_BODY_MAX][3];
     float    pivot_child[VF_BODY_MAX][3];
     float    joint_angle[VF_BODY_MAX];
     float    joint_target[VF_BODY_MAX];
-    uint16_t rs_node_id[VF_BODY_MAX];   /* linked anchor or hinge redstone node */
+    float    joint_pos[VF_BODY_MAX];    /* slider stroke in blocks [0.0f, 16.0f] */
+    uint16_t rs_node_id[VF_BODY_MAX];   /* linked anchor / hinge / slider redstone node */
 } vf_body_pool_t;
 
 /* ============================================================================
@@ -163,6 +175,20 @@ static inline void vf_axis_vec3(uint8_t axis, float out[3]) {
     out[0] = a[0]; out[1] = a[1]; out[2] = a[2];
 }
 
+/* Unified g_rs.facing[] axis helper: 0=-Z(N), 1=+Z(S), 2=+X(E), 3=-X(W), 4=+Y(U), 5=-Y(D) */
+static inline void vf_rs_facing_vec3(uint8_t facing, float out[3]) {
+    static const float RS_AX[6][3] = {
+        {  0.0f,  0.0f, -1.0f }, /* 0: N (-Z) */
+        {  0.0f,  0.0f,  1.0f }, /* 1: S (+Z) */
+        {  1.0f,  0.0f,  0.0f }, /* 2: E (+X) */
+        { -1.0f,  0.0f,  0.0f }, /* 3: W (-X) */
+        {  0.0f,  1.0f,  0.0f }, /* 4: U (+Y) */
+        {  0.0f, -1.0f,  0.0f }  /* 5: D (-Y) */
+    };
+    const float *a = RS_AX[facing % 6u];
+    out[0] = a[0]; out[1] = a[1]; out[2] = a[2];
+}
+
 /* World-space body API (implemented in vf_world_body.c) */
 extern vf_body_pool_t g_bodies;
 
@@ -180,6 +206,23 @@ int      vf_body_set_rot_euler(uint16_t bid, float yaw_deg, float pitch_deg, flo
 int      vf_body_toggle_hinge_mode(uint16_t rs_nid);
 void     vf_body_recompute_bounds(uint16_t bid, int32_t lx, int32_t ly, int32_t lz, uint16_t old_blk, uint16_t new_blk);
 void     vf_body_step_all(float dt);
+void     vf_quat_to_euler_yxz(const float q[4], float *out_yaw, float *out_pitch, float *out_roll);
+void     vf_body_carry_player(uint16_t bid, const float prev_p[3], const float prev_q[4]);
+void     vf_subspace_step_joints(float dt);
+void     vf_subspace_step_imu(void);
+void     vf_subspace_aero_init(void);
+void     vf_subspace_step_aero(float dt);
+void     vf_subspace_aero_eval_propellers_scalar(uint32_t n,
+             const float *rx, const float *ry, const float *rz,
+             const float *dx, const float *dy, const float *dz, const float *thrust,
+             float *fx, float *fy, float *fz, float *tx, float *ty, float *tz);
+void     vf_subspace_aero_eval_propellers(uint32_t n,
+             const float *rx, const float *ry, const float *rz,
+             const float *dx, const float *dy, const float *dz, const float *thrust,
+             float *fx, float *fy, float *fz, float *tx, float *ty, float *tz);
+void     vf_subspace_coupler_init(void);
+void     vf_subspace_step_couplers(void);
+void     vf_subspace_apply_coupled_bodies(void);
 void     vf_body_build_render_xforms(vf_vk_body_xform_t *out64, float alpha);
 
 #ifdef __cplusplus

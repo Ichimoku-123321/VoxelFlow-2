@@ -223,7 +223,7 @@ static void exec_drum_cmd(const vf_cmd_t *c, int is_op) {
         g_bb_cards.code[cid][c->blk_id & VF_BB_CODE_MASK] = (uint16_t)(c->aux & 0xFFFFu);
     }
     vf_bb_drum_reset(&g_bb_drums, d);
-    memset(g_rs.drum_port_out[d], 0, VF_BB_PORTS);
+    memset(g_rs.port_out[d], 0, VF_BB_PORTS);
     g_rs.dirty_graph = 1u;
     vf_rs_wake_island(&g_rs, g_rs.island_id[nid]);
 }
@@ -357,7 +357,10 @@ uint32_t vf_cmd_drain_tick(void) {
             case VF_CMD_TICK:
                 batch_commit();
                 for (uint32_t t = 0u; t < c.aux; ++t) {
+                    vf_subspace_step_imu();
                     rs_step_world();
+                    vf_subspace_step_couplers();
+                    vf_subspace_step_aero(1.0f / 64.0f);
                     vf_body_step_all(1.0f / 64.0f);
                 }
                 break;
@@ -385,6 +388,32 @@ uint32_t vf_cmd_drain_tick(void) {
             case VF_CMD_ASSERT_BODY:
                 exec_assert_body(&c);
                 break;
+            case VF_CMD_HELM: {
+                batch_commit();
+                uint16_t nid = VF_RS_NONE;
+                if (c.meta & 1u) {
+                    nid = vf_rs_find(&g_rs, c.blk_id, c.x0, c.y0, c.z0);
+                } else {
+                    nid = vf_rs_find(&g_rs, 0u, c.x0, c.y0, c.z0);
+                    if (nid == VF_RS_NONE) {
+                        for (uint16_t i = 0u; i < VF_RS_MAX_NODES; ++i) {
+                            if (g_rs.used[i] && g_rs.kind[i] == VF_RS_KIND_HELM &&
+                                g_rs.wx[i] == c.x0 && g_rs.wy[i] == c.y0 && g_rs.wz[i] == c.z0) {
+                                nid = i; break;
+                            }
+                        }
+                    }
+                }
+                if (nid != VF_RS_NONE && g_rs.kind[nid] == VF_RS_KIND_HELM) {
+                    uint32_t m = c.aux;
+                    vf_rs_helm_set_inputs(&g_rs, nid,
+                        (uint8_t)(m & 1u), (uint8_t)((m >> 1u) & 1u),
+                        (uint8_t)((m >> 2u) & 1u), (uint8_t)((m >> 3u) & 1u),
+                        (uint8_t)((m >> 4u) & 1u), (uint8_t)((m >> 5u) & 1u),
+                        (uint8_t)((m >> 6u) & 1u), (uint8_t)((m >> 7u) & 1u));
+                }
+                break;
+            }
             default:
                 break;
         }

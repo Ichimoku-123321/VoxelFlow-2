@@ -1,6 +1,28 @@
 #include "vf_app_internal.h"
 
 /* Session state globals moved to vf_world/src/vf_world_state.c */
+uint8_t g_helm_lmb = 0u;
+
+static void vf_pin_player_to_helm(uint16_t hid) {
+    uint16_t bid = g_rs.body_id[hid];
+    float lx = (float)g_rs.wx[hid] + 0.5f;
+    float ly = (float)g_rs.wy[hid] + 1.0f;
+    float lz = (float)g_rs.wz[hid] + 0.5f;
+    if (bid > 0u && bid < VF_BODY_MAX && g_bodies.used[bid]) {
+        float loc[3] = { lx, ly, lz }, rw[3];
+        vf_quat_rot_vec3(rw, g_bodies.quat[bid], loc);
+        g_phys.tiles[0].px[0] = g_bodies.pos[bid][0] + rw[0];
+        g_phys.tiles[0].py[0] = g_bodies.pos[bid][1] + rw[1];
+        g_phys.tiles[0].pz[0] = g_bodies.pos[bid][2] + rw[2];
+    } else {
+        g_phys.tiles[0].px[0] = lx;
+        g_phys.tiles[0].py[0] = ly;
+        g_phys.tiles[0].pz[0] = lz;
+    }
+    g_phys.tiles[0].vx[0] = 0.0f;
+    g_phys.tiles[0].vy[0] = 0.0f;
+    g_phys.tiles[0].vz[0] = 0.0f;
+}
 
 
 /* get_cam_eye_interp / get_cam_eye moved to vf_physics/src/vf_world_phys_glue.c */
@@ -165,21 +187,44 @@ void vf_stone_step(float frame_dt, float fwd, float strafe, int jump_up, int dow
         float pre_px = g_phys.tiles[0].px[0], pre_py = g_phys.tiles[0].py[0], pre_pz = g_phys.tiles[0].pz[0];
         float spd = is_fly ? (fast ? 52.0f : 20.0f) : (sneaking ? 2.6f : (fast ? 12.0f : 7.0f));
 
-        g_phys.tiles[0].vx[0] = mx * spd;
-        g_phys.tiles[0].vz[0] = mz * spd;
-        if (is_fly) {
-            g_phys.tiles[0].vy[0] = ((float)jump_up - (float)down) * spd;
-        } else if (jump_up && was_grounded) {
-            g_phys.tiles[0].vy[0] = 8.4f;
-            g_phys.tiles[0].flags[0] &= ~VF_PHYS_FLAG_ONGROUND;
+        int seated = 0;
+        if (g_seated_helm_nid != VF_RS_NONE) {
+            if (g_seated_helm_nid < VF_RS_MAX_NODES && g_rs.used[g_seated_helm_nid] &&
+                g_rs.kind[g_seated_helm_nid] == VF_RS_KIND_HELM) {
+                seated = 1;
+                vf_rs_helm_set_inputs(&g_rs, g_seated_helm_nid,
+                                      (uint8_t)(fwd > 0.1f), (uint8_t)(fwd < -0.1f),
+                                      (uint8_t)(strafe < -0.1f), (uint8_t)(strafe > 0.1f),
+                                      (uint8_t)(jump_up != 0), (uint8_t)(down != 0),
+                                      g_helm_lmb, (uint8_t)(g_helm_rmb_ticks > 0u));
+                if (g_helm_rmb_ticks > 0u) g_helm_rmb_ticks--;
+                vf_pin_player_to_helm(g_seated_helm_nid);
+            } else {
+                g_seated_helm_nid = VF_RS_NONE;
+                g_helm_lmb = 0u;
+            }
         }
-
-        vf_phys_integrate_auto(&g_phys, TICK_DT);
-        vf_phys_collide_world_ex(&g_phys, TICK_DT, is_world_solid_1bit,
-                                 get_world_friction, on_world_impact, on_body_bake);
-        step_fluid_physics(jump_up, is_fly);
+        if (!seated) {
+            g_phys.tiles[0].vx[0] = mx * spd;
+            g_phys.tiles[0].vz[0] = mz * spd;
+            if (is_fly) {
+                g_phys.tiles[0].vy[0] = ((float)jump_up - (float)down) * spd;
+            } else if (jump_up && was_grounded) {
+                g_phys.tiles[0].vy[0] = 8.4f;
+                g_phys.tiles[0].flags[0] &= ~VF_PHYS_FLAG_ONGROUND;
+            }
+            vf_phys_integrate_auto(&g_phys, TICK_DT);
+            vf_phys_collide_world_ex(&g_phys, TICK_DT, is_world_solid_1bit,
+                                     get_world_friction, on_world_impact, on_body_bake);
+            step_fluid_physics(jump_up, is_fly);
+        }
+        /* Strict 0-tick-delay order: 1) helm -> 2) IMU -> 3) RS -> 4) couplers -> 5) aero -> 6) bodies */
+        vf_subspace_step_imu();
         rs_step_world();
+        vf_subspace_step_couplers();
+        vf_subspace_step_aero(TICK_DT);
         vf_body_step_all(TICK_DT);
+        if (seated) vf_pin_player_to_helm(g_seated_helm_nid);
 
         /* Shift-sneak edge clamp checked against real sub-boxes (not occ_mask!) */
         if (sneaking && was_grounded && !jump_up) {

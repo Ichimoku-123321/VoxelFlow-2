@@ -1,6 +1,27 @@
 #include "vf_app_internal.h"
 
+uint8_t g_helm_rmb_ticks = 0u;
+
 int vf_app_try_use_rmb(void) {
+    if (g_seated_helm_nid != VF_RS_NONE) {
+        int looking_at_helm = 0;
+        if (g_hit_valid) {
+            uint16_t bid_h = (g_seated_helm_nid < VF_RS_MAX_NODES) ? g_rs.body_id[g_seated_helm_nid] : 0u;
+            if (vf_rs_find(&g_rs, bid_h, g_hit_x, g_hit_y, g_hit_z) == g_seated_helm_nid ||
+                vf_rs_find(&g_rs, 0u, g_hit_x, g_hit_y, g_hit_z) == g_seated_helm_nid) {
+                looking_at_helm = 1;
+            }
+        }
+        if (looking_at_helm || g_last_pitch < -60.0f) {
+            vf_rs_helm_release(&g_rs, g_seated_helm_nid);
+            g_seated_helm_nid = VF_RS_NONE;
+            g_helm_lmb = 0u;
+            g_helm_rmb_ticks = 0u;
+        } else {
+            g_helm_rmb_ticks = 4u;
+        }
+        return 1;
+    }
     if (!g_hit_valid) {
         if (g_selected >= 0 && g_selected < 9 && g_inv[g_selected].count > 0 &&
             g_bucket_milk_id > 0u && g_inv[g_selected].item_id == g_bucket_milk_id) {
@@ -157,8 +178,20 @@ int vf_app_try_use_rmb(void) {
                     (void)vf_body_toggle_drydock(g_rs.body_id[rid]);
                 }
                 return 1;
-            } else if (rk == VF_RS_KIND_HINGE) {
+            } else if (rk == VF_RS_KIND_HINGE || rk == VF_RS_KIND_SLIDER) {
                 (void)vf_body_toggle_hinge_mode(rid);
+                return 1;
+            } else if (rk == VF_RS_KIND_COUPLER) {
+                g_rs.param[rid] ^= 1u;
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
+                return 1;
+            } else if (rk == VF_RS_KIND_HELM) {
+                g_seated_helm_nid = rid;
+                g_helm_lmb = 0u;
+                return 1;
+            } else if (rk == VF_RS_KIND_IMU) {
+                g_rs.param[rid] = (uint8_t)((g_rs.param[rid] + 1u) % 6u);
+                vf_rs_wake_island(&g_rs, g_rs.island_id[rid]);
                 return 1;
             }
         }
